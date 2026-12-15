@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.14
+
+- Connect directly to the VPN gateway instead of inheriting `HTTP_PROXY`,
+  `HTTPS_PROXY`, or `ALL_PROXY` environment variables. Routing gateway
+  handshake/auth through a local proxy could stall the TLS handshake while
+  data tunnels connected directly.
+
 ## 0.1.13
 
 - LeadSec session ids that contain a comma are sent without quotes.

@@ -44,7 +44,10 @@ func NewClient(ip string, port int, algo int, logger func(string, string, ...any
 
 	jar, _ := cookiejar.New(nil)
 	tr := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
+		// Connect directly to the VPN gateway, matching dialTunnel. Inheriting
+		// HTTP_PROXY/HTTPS_PROXY/ALL_PROXY routes gateway auth through a local
+		// proxy (which can stall TLS handshakes or split auth/tunnel egress).
+		Proxy: nil,
 		DialContext: (&net.Dialer{
 			Timeout:   6 * time.Second,
 			KeepAlive: 30 * time.Second,

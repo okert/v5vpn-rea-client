@@ -1,6 +1,47 @@
 package protocol
 
-import "testing"
+import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strconv"
+	"testing"
+)
+
+func TestNewClientIgnoresEnvProxy(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/vpn/version.xml" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><VERSION major="2" minor="0"/>`))
+	}))
+	defer srv.Close()
+
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("parse server url: %v", err)
+	}
+	port, err := strconv.Atoi(u.Port())
+	if err != nil {
+		t.Fatalf("parse server port: %v", err)
+	}
+
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:1")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	t.Setenv("ALL_PROXY", "socks5://127.0.0.1:1")
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+
+	client := NewClient(u.Hostname(), port, 0, nil)
+	v, err := client.Handshake()
+	if err != nil {
+		t.Fatalf("Handshake should connect directly and ignore proxy env: %v", err)
+	}
+	if v.Major != "2" || v.Minor != "0" {
+		t.Fatalf("unexpected version: %+v", v)
+	}
+}
 
 // TestClientLoginGateway is an integration probe against a real
 // LeadSec-compatible VPN gateway. Credentials are placeholders; provide
