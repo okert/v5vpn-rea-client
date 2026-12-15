@@ -1,10 +1,23 @@
-// V5VPN Client Frontend Controller
+// aTrust Client Frontend Controller
+//
+// 这套界面只服务 aTrust 后端（/api/atrust/*）。V5VPN 有一套独立的
+// /v5vpn/，两边不共享 api 层、不共享页面结构，也不在运行时不按协议
+// 隐藏控件——aTrust 没有的能力这里根本没有对应的 DOM。
 (function() {
   // Application State
   let config = null;
   let currentGateway = null;
   let isConnected = false;
   let logPollTimer = null;
+
+  // ==================== 协议过滤 ====================
+  //
+  // 只认 protocol === 'atrust' 的网关。与后端相反：后端把空串当作
+  // V5VPN，所以这里绝不能"非 atrust 即本协议"，否则老配置里的
+  // V5VPN 网关会出现在 aTrust 界面并打到 aTrust 端点（后端会 409）。
+  function isATrustGateway(gw) {
+    return !!(gw && gw.protocol === 'atrust');
+  }
 
   // DOM Elements - Views
   const viewLogin = document.getElementById('view-login');
@@ -16,12 +29,9 @@
   const gatewaySelect = document.getElementById('gateway-select');
   const openSettingsBtn = document.getElementById('open-settings-btn');
   const gwIpPort = document.getElementById('gw-ip-port');
-  const gwAlgoTag = document.getElementById('gw-algo-tag');
   const usernameInput = document.getElementById('username-input');
   const passwordInput = document.getElementById('password-input');
   const togglePwdBtn = document.getElementById('toggle-pwd-btn');
-  const verifycodeGroup = document.getElementById('verifycode-group');
-  const verifycodeInput = document.getElementById('verifycode-input');
   const rememberPwdCheckbox = document.getElementById('remember-pwd-checkbox');
   const autoLoginCheckbox = document.getElementById('auto-login-checkbox');
   const connectBtn = document.getElementById('connect-btn');
@@ -32,9 +42,12 @@
   const connectedGwName = document.getElementById('connected-gw-name');
   const sessionUserVal = document.getElementById('session-user-val');
   const sessionIpVal = document.getElementById('session-ip-val');
-  const socksProxyVal = document.getElementById('socks-proxy-val');
-  const httpProxyVal = document.getElementById('http-proxy-val');
+  const sessionIdVal = document.getElementById('session-id-val');
   const resCount = document.getElementById('res-count');
+  const resLoadingBadge = document.getElementById('res-loading-badge');
+  const refreshResourcesBtn = document.getElementById('refresh-resources-btn');
+  const resourceErrorBanner = document.getElementById('resource-error-banner');
+  const resourceErrorText = document.getElementById('resource-error-text');
   const resourcesTbody = document.getElementById('resources-tbody');
   const disconnectBtn = document.getElementById('disconnect-btn');
   const toggleLogsBtn = document.getElementById('toggle-logs-btn');
@@ -47,48 +60,78 @@
   const settingsModal = document.getElementById('settings-modal');
   const closeModalBtn = document.getElementById('close-modal-btn');
   const modalDoneBtn = document.getElementById('modal-done-btn');
-  const reloadOrigBtn = document.getElementById('reload-orig-btn');
   const gatewaysTbody = document.getElementById('gateways-tbody');
   const addGwBtn = document.getElementById('add-gw-btn');
 
-  // Backend Bridge API (HTTP API or IPC)
+  // Backend Bridge API
+  //
+  // 只打 aTrust 的端点。注意几个「共用」端点是有意为之：
+  //   /api/config、/api/gateways  —— 网关表只有一份（setting.xml）
+  //   /api/logs                   —— 日志宿主是两个后端共用的 VPNService
+  //   /api/window-size、/api/open-url、/api/check-updates —— 与协议无关
   const api = {
     async getConfig() {
+      if (window.VPNService && window.VPNService.getConfig) {
+        return await window.VPNService.getConfig();
+      }
       const res = await fetch('/api/config');
       return await res.json();
     },
-    async login(gwId, username, password, verifycode, remember, auto) {
+    async setTheme(theme) {
+      if (window.VPNService && window.VPNService.setTheme) {
+        return await window.VPNService.setTheme(theme);
+      }
+      const res = await fetch('/api/theme', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ theme })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '主题切换失败');
+      return data;
+    },
+    // aTrust 的认证链是四个往返（authConfig → psw → authCheck → onlineInfo），
+    // 冷启动网关上前两个就可能各花几秒，所以超时上限比 V5VPN 宽得多。
+    // 资源拉取是异步的，不在这条链上。
+    async login(gwId, username, password, remember, auto) {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 12000); // 12s timeout safeguard
+      const timeoutId = setTimeout(() => controller.abort(), 40000);
 
       try {
-        const res = await fetch('/api/login', {
+        const res = await fetch('/api/atrust/login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ gwId, username, password, verifycode, remember, auto }),
+          body: JSON.stringify({ gwId, username, password, remember, auto }),
           signal: controller.signal
         });
         clearTimeout(timeoutId);
         const data = await res.json();
-        if (!res.ok) throw new Error(data.error || '登录失败');
+        if (!res.ok) {
+          const error = new Error(data.error || 'aTrust 登录失败');
+          error.code = data.code || '';
+          throw error;
+        }
         return data;
       } catch (err) {
         clearTimeout(timeoutId);
         if (err.name === 'AbortError') {
-          throw new Error('网关响应超时(12s)，请检查网络与网关端口连通性');
+          throw new Error('aTrust 网关响应超时(40s)，请检查网络与网关地址');
         }
         throw err;
       }
     },
     async logout() {
-      if (window.VPNService && window.VPNService.logout) {
-        return await window.VPNService.logout();
+      if (window.ATrustService && window.ATrustService.logout) {
+        return await window.ATrustService.logout();
       }
-      const res = await fetch('/api/logout', { method: 'POST' });
+      const res = await fetch('/api/atrust/logout', { method: 'POST' });
       return await res.json();
     },
     async getStatus() {
-      const res = await fetch('/api/status');
+      if (window.ATrustService && window.ATrustService.getStatus) {
+        return await window.ATrustService.getStatus();
+      }
+      const res = await fetch('/api/atrust/status');
       return await res.json();
     },
     async getLogs() {
@@ -151,6 +194,13 @@
       }
       const res = await fetch('/api/check-updates', { method: 'POST' });
       return await res.json();
+    },
+    // 资源刷新走 aTrust 自己的端点：两个后端的资源树形状不同。
+    async refreshResources() {
+      const res = await fetch('/api/atrust/resources/refresh', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '重新拉取应用列表失败');
+      return data;
     }
   };
 
@@ -163,6 +213,28 @@
       passwordInput.type = 'password';
       togglePwdBtn.textContent = '👁';
     }
+  });
+
+  // Theme: localStorage is only a first-paint cache; setting.xml is the
+  // source of truth and is reconciled in loadAppConfig().
+  const THEME_KEY = 'v5vpn-rea-theme';
+  function applyTheme(theme) {
+    const normalized = theme === 'light' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', normalized);
+    try { localStorage.setItem(THEME_KEY, normalized); } catch (_) {}
+  }
+
+  document.querySelectorAll('.js-theme-toggle').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const next = document.documentElement.getAttribute('data-theme') === 'light' ? 'dark' : 'light';
+      applyTheme(next);
+      try {
+        await api.setTheme(next);
+      } catch (err) {
+        applyTheme(next === 'light' ? 'dark' : 'light');
+        console.error('Failed to save theme:', err);
+      }
+    });
   });
 
   // External links (GitHub footer etc.): open in system browser, not WebView
@@ -246,16 +318,19 @@
   });
 
   // Gateway Selection & Population
+  //
+  // 只填充 aTrust 网关：V5VPN 网关在这一套界面里不出现，也选不中。
   function populateGateways(gateways, lastUsed) {
     gatewaySelect.innerHTML = '';
-    if (!gateways || gateways.length === 0) {
-      gatewaySelect.innerHTML = '<option value="">(暂无网关配置，请在设置中添加)</option>';
+    const own = (gateways || []).filter(isATrustGateway);
+    if (own.length === 0) {
+      gatewaySelect.innerHTML = '<option value="">(暂无 aTrust 网关配置，请在设置中添加)</option>';
       gwIpPort.textContent = '--';
-      gwAlgoTag.textContent = '--';
+      currentGateway = null;
       return;
     }
 
-    gateways.forEach(gw => {
+    own.forEach(gw => {
       const opt = document.createElement('option');
       opt.value = gw.id || gw.name;
       opt.textContent = `${gw.name} (${gw.ip}:${gw.port})`;
@@ -271,14 +346,14 @@
   function onGatewayChanged() {
     const selectedVal = gatewaySelect.value;
     if (!config || !config.gateways) return;
-    currentGateway = config.gateways.find(g => (g.id === selectedVal || g.name === selectedVal));
-    if (!currentGateway && config.gateways.length > 0) {
-      currentGateway = config.gateways[0];
+    const own = config.gateways.filter(isATrustGateway);
+    currentGateway = own.find(g => (g.id === selectedVal || g.name === selectedVal));
+    if (!currentGateway && own.length > 0) {
+      currentGateway = own[0];
     }
 
     if (currentGateway) {
       gwIpPort.textContent = `${currentGateway.ip}:${currentGateway.port}`;
-      gwAlgoTag.textContent = currentGateway.algo === 1 ? '国密 GM/SM' : '国际标准 TLS';
 
       // Auto-fill remembered accounts
       if (currentGateway.savedAccounts && currentGateway.savedAccounts.length > 0) {
@@ -297,24 +372,54 @@
 
   gatewaySelect.addEventListener('change', onGatewayChanged);
 
+  // Reload gateway configuration and re-render without resetting active modal or window size
+  async function reloadGatewaysData() {
+    try {
+      config = await api.getConfig();
+      populateGateways(config.gateways, config.lastUseGateway);
+      renderGatewayManagerTable();
+    } catch (err) {
+      console.error('Failed to reload gateways:', err);
+    }
+  }
+
   // Render Gateways Table in Settings Modal
+  //
+  // 无「加密模式」列：aTrust 的 TLS 参数固定，这个字段对它没有意义。
   function renderGatewayManagerTable() {
     if (!config || !config.gateways) return;
     gatewaysTbody.innerHTML = '';
-    config.gateways.forEach(gw => {
+    const own = config.gateways.filter(isATrustGateway);
+    if (own.length === 0) {
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td colspan="5" class="empty-state" style="padding:24px; text-align:center; color:var(--text-dim);">暂无 aTrust 网关配置，请在下方添加</td>`;
+      gatewaysTbody.appendChild(tr);
+      return;
+    }
+    own.forEach(gw => {
       const tr = document.createElement('tr');
       const users = (gw.savedAccounts || []).map(a => a.username).join(', ') || '-';
       const isSelected = currentGateway && (currentGateway.id === gw.id || currentGateway.name === gw.name);
 
+      tr.className = isSelected ? 'gw-row is-selected-row' : 'gw-row';
       tr.innerHTML = `
-        <td><strong>${escapeHtml(gw.name)}</strong> ${isSelected ? '<span class="algo-pill" style="margin-left:4px;">当前选中</span>' : ''}</td>
-        <td><code>${escapeHtml(gw.ip)}:${gw.port}</code></td>
-        <td><span class="algo-pill">${gw.algo === 1 ? '国密' : '国际标准'}</span></td>
-        <td>${escapeHtml(users)}</td>
+        <td title="${escapeHtml(gw.name)}">
+          <div class="gw-name-cell">
+            <span class="gw-dot ${isSelected ? 'dot-active' : ''}"></span>
+            <strong class="gw-name-text">${escapeHtml(gw.name)}</strong>
+          </div>
+        </td>
+        <td class="gw-ip-cell" title="${escapeHtml(gw.ip)}:${gw.port}">
+          <code class="gw-code">${escapeHtml(gw.ip)}:${gw.port}</code>
+        </td>
+        <td><span class="algo-pill proto-atrust">aTrust</span></td>
+        <td class="gw-users-cell" title="${escapeHtml(users)}">${escapeHtml(users)}</td>
         <td>
           <div class="action-btn-cell">
-            <button class="btn btn-secondary btn-sm select-gw-btn" data-id="${gw.id || gw.name}">使用此网关</button>
-            <button class="btn btn-danger btn-sm delete-gw-btn" data-id="${gw.id || gw.name}">删除</button>
+            ${isSelected
+              ? '<span class="badge-current-gw">✓ 当前选中</span>'
+              : `<button class="btn btn-select btn-sm select-gw-btn" data-id="${gw.id || gw.name}">切换</button>`}
+            <button class="btn btn-delete btn-sm delete-gw-btn" data-id="${gw.id || gw.name}" title="删除此网关配置">删除</button>
           </div>
         </td>
       `;
@@ -337,37 +442,34 @@
         const id = e.target.dataset.id;
         if (confirm(`确定删除网关 ${id} 吗？`)) {
           await api.deleteGateway(id);
-          await loadAppConfig();
-          renderGatewayManagerTable();
+          await reloadGatewaysData();
         }
       });
     });
   }
 
   // Add Gateway
+  //
+  // 只加 aTrust 网关：协议由所在界面决定，表单里没有协议下拉，
+  // 也没有加密算法——aTrust 的数据面固定走 TLS:441，与本表单无关。
   addGwBtn.addEventListener('click', async () => {
     const name = document.getElementById('new-gw-name').value.trim();
     const ip = document.getElementById('new-gw-ip').value.trim();
     const port = parseInt(document.getElementById('new-gw-port').value, 10) || 443;
-    const algo = parseInt(document.getElementById('new-gw-algo').value, 10) || 0;
 
     if (!name || !ip) {
       alert('请填写网关名称和 IP 地址');
       return;
     }
+    if (name.length > 20) {
+      alert('网关名称过长，请控制在 20 个字符以内');
+      return;
+    }
 
-    await api.saveGateway({ name, ip, port, algo });
+    await api.saveGateway({ name, ip, port, protocol: 'atrust' });
     document.getElementById('new-gw-name').value = '';
     document.getElementById('new-gw-ip').value = '';
-    await loadAppConfig();
-    renderGatewayManagerTable();
-  });
-
-  // Reload Local Config from setting.xml
-  reloadOrigBtn.addEventListener('click', async () => {
-    await loadAppConfig();
-    renderGatewayManagerTable();
-    alert('已成功从本地 setting.xml 重新同步网关与密码！');
+    await reloadGatewaysData();
   });
 
   // Login Form Submission
@@ -375,7 +477,6 @@
     const gwId = gatewaySelect.value;
     const username = usernameInput.value.trim();
     const password = passwordInput.value;
-    const verifycode = verifycodeInput.value.trim();
     const remember = rememberPwdCheckbox.checked;
     const auto = autoLoginCheckbox.checked;
 
@@ -388,17 +489,29 @@
     setConnectingState(true);
 
     try {
-      const res = await api.login(gwId, username, password, verifycode, remember, auto);
+      const res = await api.login(gwId, username, password, remember, auto);
       showConnectedView(res);
     } catch (err) {
-      let msg = err.message || '未知错误';
-      if (msg.includes('0x00000100') || msg.includes('口令过期')) {
-        msg = '网关提示：账号口令已过期，请在内网环境中修改密码后重新登录！';
-      } else if (msg.includes('0x8000001A') || msg.includes('用户名或密码错误')) {
-        msg = '网关提示：用户名或密码错误，请检查输入的账号或密码！';
-      }
-      showLoginAlert(msg, 'error');
+      showLoginAlert(friendlyLoginError(err), 'error');
       setConnectingState(false);
+    }
+  }
+
+  // friendlyLoginError 只映射 aTrust 后端会给出的码。
+  //
+  // mfa_required 是 aTrust 独有的：网关要求二次认证，本版本没有实现
+  // 对应的交互，必须明确告诉用户而不是显示原始英文。
+  function friendlyLoginError(err) {
+    if (!err) return '未知错误';
+    switch (err.code) {
+      case 'mfa_required':
+        return '网关要求多因素认证（MFA），当前版本尚未支持，请联系管理员或使用官方客户端。';
+      case 'wrong_backend':
+        return '该网关不是 aTrust 网关，请到 V5VPN 界面登录。';
+      case 'not_atrust_gateway':
+        return '该网关不是 aTrust 网关，请到 V5VPN 界面登录。';
+      default:
+        return err.message || '未知错误';
     }
   }
 
@@ -437,30 +550,163 @@
   // Switch to Connected View
   function showConnectedView(info) {
     isConnected = true;
-    // A separate document. Toggling the connected panel inside this page
-    // leaves a blank WKWebView on macOS.
-    location.href = '/connected.html';
-    return;
+    viewLogin.style.display = 'none';
+    viewConnected.style.display = 'flex';
+    api.setWindowSize('connected');
 
     if (currentGateway) {
       connectedGwName.textContent = `${currentGateway.name} (${currentGateway.ip}:${currentGateway.port})`;
     }
-    sessionUserVal.textContent = usernameInput.value.trim() || '-';
+    sessionUserVal.textContent = (info && info.username) || usernameInput.value.trim() || '-';
     if (info) {
+      sessionIdVal.textContent = info.sessionId || '-';
       sessionIpVal.textContent = info.loginAddress || (currentGateway ? `${currentGateway.ip}:${currentGateway.port}` : '-');
-      if (socksProxyVal) socksProxyVal.textContent = info.socks || '-';
-      if (httpProxyVal) httpProxyVal.textContent = info.httpProxy || '-';
       renderResources(info.resources || []);
+      setResourceState(info.resourceState || 'ready', info.resourceError || '');
+    }
+    startResourcePolling();
+    startStatusPolling();
+  }
+
+  // setResourceState drives the "loading / ready / failed" affordances in the
+  // resource card. A failed fetch keeps the session connected and offers a
+  // retry instead of forcing the user back to the login form.
+  function setResourceState(state, message) {
+    if (resLoadingBadge) {
+      resLoadingBadge.style.display = state === 'loading' ? '' : 'none';
+    }
+    if (refreshResourcesBtn) {
+      refreshResourcesBtn.style.display = state === 'error' ? '' : 'none';
+    }
+    if (resourceErrorBanner) {
+      resourceErrorBanner.style.display = state === 'error' ? 'flex' : 'none';
+    }
+    if (resourceErrorText && state === 'error') {
+      resourceErrorText.textContent = message || '网关未在超时时间内返回应用列表。';
+    }
+    if (state === 'loading') {
+      resourcesTbody.innerHTML = `
+        <tr>
+          <td colspan="6" class="empty-state">
+            <span class="mini-spinner" style="display:inline-block;vertical-align:middle;margin-right:8px;"></span>
+            正在从网关拉取受保护的应用，请稍候...
+          </td>
+        </tr>
+      `;
+    } else if (state === 'error' && (!resourcesTbody.children.length || resCount.textContent === '0')) {
+      resourcesTbody.innerHTML = `
+        <tr>
+          <td colspan="6" class="empty-state">应用列表获取失败，aTrust 会话仍有效。请点击「重新拉取应用」重试。</td>
+        </tr>
+      `;
     }
   }
+
+  // Resource polling: while loading, poll the status endpoint until the
+  // background fetch finishes or fails.
+  let resourcePollTimer = null;
+  let statusPollTimer = null;
+
+  function startResourcePolling() {
+    stopResourcePolling();
+    let attempts = 0;
+    resourcePollTimer = setInterval(async () => {
+      attempts++;
+      try {
+        const st = await api.getStatus();
+        if (st && st.status === 'Disconnected') {
+          stopResourcePolling();
+          showLoginView();
+          return;
+        }
+        if (!st) {
+          return;
+        }
+        const state = st.resourceState || 'ready';
+        if (state === 'loading') {
+          setResourceState('loading', '');
+          return;
+        }
+        stopResourcePolling();
+        setResourceState(state, st.resourceError || '');
+        if (state === 'ready') {
+          renderResources(st.resources || []);
+        }
+      } catch (_) {
+        if (attempts > 40) stopResourcePolling();
+      }
+    }, 1000);
+  }
+
+  function stopResourcePolling() {
+    if (resourcePollTimer) {
+      clearInterval(resourcePollTimer);
+      resourcePollTimer = null;
+    }
+  }
+
+  function startStatusPolling() {
+    stopStatusPolling();
+    let disconnectedCount = 0;
+    statusPollTimer = setInterval(async () => {
+      if (!isConnected) {
+        stopStatusPolling();
+        return;
+      }
+      try {
+        const st = await api.getStatus();
+        if (st && st.status === 'Disconnected') {
+          disconnectedCount++;
+          if (disconnectedCount >= 2) {
+            showLoginView();
+          }
+        } else {
+          disconnectedCount = 0;
+        }
+      } catch (_) {}
+    }, 1500);
+  }
+
+  function stopStatusPolling() {
+    if (statusPollTimer) {
+      clearInterval(statusPollTimer);
+      statusPollTimer = null;
+    }
+  }
+
+  // Reactive push hook called from Go runtime (e.g. system tray "Disconnect" click)
+  window.onVPNDisconnected = function() {
+    if (isConnected) {
+      showLoginView();
+    }
+  };
+
+  refreshResourcesBtn?.addEventListener('click', async () => {
+    refreshResourcesBtn.disabled = true;
+    refreshResourcesBtn.textContent = '正在重新拉取...';
+    setResourceState('loading', '');
+    try {
+      const res = await api.refreshResources();
+      setResourceState('ready', '');
+      renderResources((res && res.resources) || []);
+    } catch (err) {
+      setResourceState('error', (err && err.message) || '重新拉取应用失败');
+    } finally {
+      refreshResourcesBtn.disabled = false;
+      refreshResourcesBtn.textContent = '🔄 重新拉取应用';
+    }
+  });
 
   // Switch to Login View
   function showLoginView() {
     isConnected = false;
+    stopResourcePolling();
+    stopStatusPolling();
     viewConnected.style.display = 'none';
     viewLogin.style.display = 'flex';
     setConnectingState(false);
     renderResources([]);
+    setResourceState('ready', '');
     api.setWindowSize('login');
   }
 
@@ -481,14 +727,20 @@
     if (!resources || resources.length === 0) {
       resourcesTbody.innerHTML = `
         <tr>
-          <td colspan="6" class="empty-state">VPN 隧道中未发现受保护的 TCP 映射资源。</td>
+          <td colspan="6" class="empty-state">零信任会话中未发现受保护的 TCP 映射应用。</td>
         </tr>
       `;
       return;
     }
 
     resources.forEach(r => {
-      const accessUrl = r.localProxy || r.accessUrl || '';
+      const parts = (r.localProxy || '').split(':');
+      const localPort = parts[parts.length - 1] || '';
+      let accessUrl = r.accessUrl;
+      if (!accessUrl) {
+        const isHttps = r.remotePort === '443' || r.remotePort === '8443' || (r.name && (r.name.toLowerCase().includes('https') || r.name.includes('堡垒')));
+        accessUrl = (isHttps ? 'https://127.0.0.1:' : 'http://127.0.0.1:') + localPort;
+      }
 
       const tr = document.createElement('tr');
       tr.innerHTML = `
@@ -555,6 +807,7 @@
   async function loadAppConfig() {
     try {
       config = await api.getConfig();
+      applyTheme(config.theme || 'dark');
       populateGateways(config.gateways, config.lastUseGateway);
       rememberPwdCheckbox.checked = config.remember !== false;
       if (config.appVersion) {
@@ -570,12 +823,14 @@
       const st = await api.getStatus();
       if (st && st.status === 'Connected') {
         showConnectedView(st);
-      } else {
+      } else if (settingsModal.style.display !== 'flex') {
         showLoginView();
       }
     } catch (err) {
       console.error('Failed to load app config:', err);
-      showLoginView();
+      if (settingsModal.style.display !== 'flex') {
+        showLoginView();
+      }
     }
   }
 

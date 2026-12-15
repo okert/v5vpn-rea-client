@@ -23,14 +23,44 @@ REDACT_LOCAL.txt
 
 # Local agent collaboration notes (vibe-coding scratch docs, never commit)
 /.agent/
+.omc/
 
 # Build output
 /build/
+/dist/
 mygo-update.key
 mygo-update.pub
 
+# Test execution results
+/test/results/
+/test/node_modules/
+/.tmp-rea/
+/.tmp-search/
+/.tmp-univpn/
+
 # Test binary
 *.test
+
+# Test harness output (UI E2E reports, screenshots, node deps)
+/test/results/
+/test/node_modules/
+/test/package-lock.json
+
+# Mock gateway runtime artifacts (generated on first run, never committed)
+# test/mock/atrust writes these into its -dir when started.
+/test/mock/atrust/mock_rsa.pem
+/test/mock/atrust/mock_tls_cert.pem
+/test/mock/atrust/mock_tls_key.pem
+/test/mock/atrust/requests.log
+/test/mock/atrust/run.log
+/test/mock/atrust/sessions.json
+# test/mock/univpn writes these into its -dir when started.
+/test/mock/univpn/mock_tls_cert.pem
+/test/mock/univpn/mock_tls_key.pem
+/test/mock/univpn/requests.log
+/test/mock/univpn/run.log
+/test/mock/univpn/sessions.json
+/test/mock/univpn/passwords.json
 
 # Output of the go coverage tool
 *.out

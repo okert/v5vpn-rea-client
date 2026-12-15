@@ -1,7 +1,7 @@
 {
   "name": "v5vpn-rea",
   "identifier": "io.github.hygkui.v5vpn-rea",
-  "version": "0.1.14",
+  "version": "0.7.1",
   "frontendDist": "internal/cmd/ui",
   "macos": {
     "entitlements": "macos.entitlements.plist",
@@ -29,7 +29,8 @@
     "publicKey": "v5XetXmz4jCAgqdZ83E8ygOZsv2bEDO0PRf0rRYyXcA=",
     "github": "okert/v5vpn-rea-client",
     "tagPrefix": "v",
-    "deltas": 3
+    "deltas": 3,
+    "changelog": "UPDATES.md"
   },
   "linux": {
     "maintainer": "hygkui <hygkui@users.noreply.github.com>",

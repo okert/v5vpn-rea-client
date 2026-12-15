@@ -1,26 +1,32 @@
 # v5vpn-rea
 
-这是 [hygkui/v5vpn-rea-client](https://github.com/hygkui/v5vpn-rea-client) 的 macOS 修改版。原仓库实现了网御星云 / LeadSec V5VPN 的 SSL VPN 门户客户端。本仓库在此基础上改成只开本机代理，并在一台 MacBook Pro（Apple M3 Pro）上完成连接测试，可以登录网关并访问已授权的内网地址。
+这是 [hygkui/v5vpn-rea-client](https://github.com/hygkui/v5vpn-rea-client) 的 macOS 修改版（已同步上游 `v0.7.0+` 更新）。
 
 ## 相对原仓库的修改
 
-- 网关把资源端口授权成整段 `1-65535` 时，原客户端建不出监听。现在只在本机开一个 SOCKS5（`127.0.0.1:2080`）和一个 HTTP 代理（`127.0.0.1:2081`），按地址和端口范围转发。
-- 不修改系统网关、路由、DNS 或系统代理，可以和 Karing、Tunnelblick、V2rayN 同时运行。未授权的目标会被拒绝。
-- 网关和勾选「记住密码」的账号保存在本机 `~/Library/Application Support/v5vpn-rea/setting.xml`，不进入仓库。
-- 菜单栏和已连接页面显示这两个代理地址。
-- 窗口关闭按钮只隐藏窗口。点 Dock 图标或菜单栏「显示主界面」会重新打开。Dock 的「退出」直接断开并结束程序。
-- 连上后打开单独的已连接页面。macOS 的网页视图在原页面里切换时会只剩底色。
+- 网关把资源端口授权成整段 `1-65535` 时，在本机开一个统一的 SOCKS5（`127.0.0.1:2080`）和一个 HTTP 代理（`127.0.0.1:2081`），按地址和端口范围转发，不修改系统网关、路由、DNS 或系统代理。
+- 控制面直连 VPN 网关，不继承本机 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 环境变量，避免走本地代理导致 TLS 握手超时。
+- macOS 菜单栏仅显示盾牌图标，窗口关闭按钮隐藏到托盘，点 Dock 图标恢复，发布与自更新指向 `okert/v5vpn-rea-client`。
 
 ---
 
-基于 **REA (Reverse Engineer Anything)** 逆向分析技术与 **MyGo** 跨平台桌面技术架构，重新实现的现代化 V5VPN 客户端。
+借助 **REA** 分析研究工具与 **MyGo** 跨平台桌面技术架构，重新实现的现代化 V5VPN 客户端；v0.4.0 起同时支持深信服 **aTrust 零信任**网关，双协议并存、界面独立切换。
+
+> [!WARNING]
+> **免责声明**：本项目是独立的非官方技术研究项目，与网御星云（LeadSec）、
+> 启明星辰、深信服等任何厂商均无关联，也未获得其授权或背书。它通过观察协议
+> 行为重新实现客户端，仅供学习研究与互操作测试：请只在你自己拥有或被明确
+> 授权管理的设备、网关与账号上使用，并在使用前确认你所在司法辖区及雇主 /
+> 客户协议允许此类分析与互操作研究。软件按 Apache 2.0 许可「按原样」提供，
+> 不附任何担保，因使用或滥用本软件造成的任何后果由使用者自行承担。
+> 完整声明见 **[DISCLAIMER.md](DISCLAIMER.md)**。
 
 ---
 
 ## 1. 目标与技术参考
 
-- **逆向分析参考**：[morluto/rea](https://github.com/morluto/rea)
-- **待逆向目标软件**：`C:\Program Files (x86)\V5VPN` (网御星云 / LeadSec 系列 VPN)
+- **分析研究参考**：[morluto/rea](https://github.com/morluto/rea)
+- **待分析目标软件**：(天清汉马 / 网御星云 / LeadSec 系列 VPN)
 - **重新实现技术架构**：[egoist/mygo](https://github.com/egoist/mygo) (纯 Go 桌面开发框架，系统原生 WebView2 + 强类型 IPC)
 
 ---
@@ -49,42 +55,63 @@
 
 ## 3. 分析过程
 
-通过对 `SecUI.exe`、`SecController.dll`、`SecLogin.dll`、`SecSSL.dll`、`VpnServ.exe` 进行符号表、反汇编及内存映射分析，完全破解了以下关键机制：
+通过对原厂客户端 `SecUI.exe`、`SecController.dll`、`SecLogin.dll`、`SecSSL.dll`、`VpnServ.exe` 的符号表、反汇编及内存映射观察分析，完整掌握了从本地凭证到隧道透传的关键机制。分析细节按主题沉淀在 docs，索引如下：
 
-### 3.1 本地凭证解密 (setting.xml)
-- **用户名**：标准 Base64 编码。
-- **密码**：DES-CBC，PKCS5/PKCS7 填充
-- 解密还原率 100%，支持自动导入或反向导出。
-
-### 3.2 协议交互流程 (Network Protocol)
-1. **版本探针**：`GET /vpn/version.xml` $\rightarrow$ `<VERSION major="2" minor="0"/>`。
-2. **加密口令认证**：`POST /vpn/user/auth/password`
-   - 加密算法：AES-128-CBC，PKCS7 填充，Raw 字符串拼接（避免 URL 转义 Base64 尾部字符）
-   - **关键参数 `encode`**：
-     - `encode=2`：**2.0 网关标准**，指示网关使用 AES-128-CBC 解密。若误填 `encode=1`，网关会按 v1.0 纯 Base64 解码，导致解密密文为乱码并报 `0x8000001A (用户名或密码错误)`。
-     - `encode=1`：v1.0 旧版网关模式，仅对明文口令做 Base64 编码。
-   - 字段：`username={EncUser}&password={EncPwd}&encode=2&verifycode={code}`。
-   - 登录成功返回 Session Cookie：`VSG_SESSIONID`。
-3. **获取授权资源**：`GET /vpn/user/portal/intergration.xml?version=2.0`
-   - 获得 TCP/UDP 内网资源列表与端口、策略及 DNS。
-4. **隧道建立与数据透传**：
-   - 只在 `127.0.0.1` 监听一个 SOCKS5 代理（默认 `2080`）和一个 HTTP 代理（默认 `2081`）。
-   - 不修改系统网关、路由表、DNS 或系统代理，可与其它 VPN / 代理软件同时运行。
-   - 只有网关授权的地址和端口会转发。`port="1-65535"` 这类整段端口按范围匹配，不会为每个端口各开一个监听。
-   - 建立 SSL 连接并发送 `CONNECT {TargetIP}:{TargetPort} HTTP/1.1\r\nCookie: VSG_SESSIONID={SessionID}` 进行全双工透传。
-5. **保活心跳**：`GET /vpn/user/portal/intergration.xml?period={interval}&version=2.0`。
-6. **安全登出**：`GET /vpn/user/logout`。
+| 主题 | 结论速览 | 详细文档 |
+|:---|:---|:---|
+| 总体架构与登录主链路 | 单进程双后端；组件图 + 端到端时序图 | [`docs/architecture.md`](docs/architecture.md) |
+| 政企 VPN 客户端生态 | 两代客户端并存；四大安全职责对标与项目边界 | [`docs/vendor-landscape.md`](docs/vendor-landscape.md) |
+| 本地凭证 (setting.xml) | 用户名 Base64；口令 DES-CBC（PKCS5/7）；还原率 100% | [`docs/protocol.md`](docs/protocol.md) |
+| 协议交互流程 | 版本探针 → 认证 → 资源拉取 → 隧道透传 → 心跳 → 登出 | [`docs/protocol.md`](docs/protocol.md) |
+| 网关驱动的认证状态机 | `RESULT` 结果码按位分发因子，客户端不写死流程 | [`docs/auth-flow.md`](docs/auth-flow.md) |
+| 网页类资源（端口区间） | 本地 CONNECT 代理 + 系统 PAC | [`docs/web-proxy.md`](docs/web-proxy.md) |
+| IPsec（NC 资源） | WSL2 + strongSwan 数据面编排 | [`docs/ipsec.md`](docs/ipsec.md) |
 
 ---
 
-## 4. 兼容性
+## 4. 支持的认证方式与兼容性
+
+### 4.1 认证因子矩阵（一眼判断能不能用）
+
+对照你网关要求的认证方式，即可判断本客户端能否使用：
+
+**V5VPN（网御星云 / 启明星辰天清汉马，协议 v2.0）**
+
+| 网关要求的认证方式 | 挑战结果码 | 支持 | 界面表现（固定表单 + 挑战模态） |
+|:---|:---|:---:|:---|
+| 仅口令 | `0` | ✅ | 表单直接连接 |
+| 口令 + 图形验证码 | `0x80` | ✅ | 弹出验证码模态，错码原地重试 |
+| 口令 + 客户端证书（双因子） | `0x2` | ✅ | 弹出证书模态，在挑战会话上呈递 |
+| 口令 + 短信验证码（MFA） | `0x8` | ✅ | 弹出短信模态（可重发倒计时） |
+| 口令 + 证书 + 短信（三因素链） | `0x2`→`0x8` | ✅ | 证书模态 → 短信模态连续替换 |
+| 证书 + 短信（免口令） | 证书步 `0x8` | ✅ | 证书登录入口 → 短信模态 |
+| 仅客户端证书（mTLS 免密） | — | ✅ | 「🪪 证书登录」入口按钮，本地 `.p12/.pfx` 导入 |
+| 口令过期强制改密 | `0x100` | ✅ | 弹出改密模态，改密后自动续连 |
+| 口令 + 动态令牌（OTP） | `0x4` | ✅ | 弹出令牌模态（码由用户令牌生成，无发送步骤），错码原地重试 |
+| 全链：验证码 + 证书 + 短信 + 令牌 | `0x80`→`0x2`→`0x8`→`0x4` | ✅ | 四个模态在同一挑战会话上连续替换 |
+| USB Key 智能卡硬件认证 | — | ❌ | 开发中 |
+| 匿名登录 / 国密(SM2/SM3/SM4) / IPsec | — | ❌ | 不在实现范围 |
+
+> 登录框固定为「网关 + 账号 + 口令」表单与两个平级入口按钮（口令登录 / 证书登录），高度恒定；
+> 所有网关挑战以模态窗口弹出，多跳链表现为模态的连续替换。因子链由网关
+> 动态编排（见 `docs/auth-flow.md`）：
+> 上表组合均已在 mock 网关全链对撞与 UI 端到端中覆盖，真实网关若给出其他
+> 因子顺序，客户端按结果码分发，无需改代码。
+
+**aTrust（深信服零信任）**
+
+| 网关要求的认证方式 | 支持 | 界面入口 |
+|:---|:---:|:---|
+| 账号口令（`authConfig` → `psw` → `authCheck`） | ✅ | 界面顶部「切换到 aTrust 零信任」 |
+| TCP 流式隧道与内网资源访问 | ✅ | 同上 |
+| 多因素 `nextService` 链（短信 / 令牌 / 二次确认） | ❌ | 尚未支持，界面会明确提示 |
+
+### 4.2 版本兼容性
 
 | 项目 | 版本 / 范围 |
 |:---|:---|
 | 已在其中完成端到端验证的原厂客户端 | 5.3.3.x 系列 |
 | 网关协议版本 | v2.0 (`/vpn/version.xml` 返回 `major=2 minor=0`) |
-| 支持的登录方式 | 口令登录 (`/vpn/user/auth/password`) |
-| 未支持 | 证书登录、匿名登录、国密(SM2/SM3/SM4)套件、IPsec/NDIS 虚拟网卡模式 |
 
 本项目仅实现「SSL VPN 门户 + HTTP CONNECT 隧道透传」这条路径，
 不实现原客户端的内核态虚拟网卡（SecTap.sys / ndislwf.sys）与 IPsec 功能，
@@ -108,21 +135,19 @@ go build -o v5vpn-rea.exe ./internal/cmd
 ```bash
 .\v5vpn-rea.exe
 ```
-连上之后，菜单栏图标和已连接页面都会显示本地代理地址。把浏览器或客户端的代理单独设为：
-
-```
-SOCKS5  127.0.0.1:2080
-HTTP    127.0.0.1:2081
-```
-
-不要开启系统代理。不在授权范围内的目标会被拒绝，本机其它流量仍走原来的网络。
-
-窗口关闭按钮只隐藏窗口，VPN 保持连接。点 Dock 图标或菜单栏的「显示主界面」可以恢复。Dock 菜单里的「退出」和菜单栏的「完全退出」会断开并结束程序。
-
-也可在任意浏览器中访问本地 Web 管理控制台：
+连上之后，菜单栏图标会显示本地代理地址（默认 `SOCKS5 127.0.0.1:2080` / `HTTP 127.0.0.1:2081`）。V5VPN 与 aTrust 两套界面按协议独立（`/v5vpn/` 与 `/atrust/`），启动时按上次使用的网关协议自动进入对应界面，顶部可整页切换：
 ```
 http://127.0.0.1:45678
 ```
+
+#### 网页类资源（端口区间，如堡垒机）：
+
+网关把这类资源下发为 `port="1-65535"` + 节点 `addr` 属性，无法映射固定本地
+端口。客户端为每条资源启动仅监听 `127.0.0.1` 的 HTTP CONNECT 代理，浏览器
+经它访问内网地址；Windows 下登录后自动设置系统 PAC（仅资源地址走代理，
+NAS / 外网一律直连，断开即还原）。设计取舍与安全边界见
+**[docs/web-proxy.md](docs/web-proxy.md)**。双因子账号的「修改密码」也已修复
+（口令步不再预装证书，收到 `0x2` 后补呈证书再改密）。
 
 ### 5.3 命令行 (CLI) 快速工具
 
@@ -141,6 +166,48 @@ http://127.0.0.1:45678
 .\v5vpn-rea.exe -cli -connect "<gateway-name>" -user "<username>" -pwd "<password>"
 ```
 
+> `-connect` 本身蕴含 CLI 模式，漏写 `-cli` 也能正确直连，不会弹出图形界面。
+
+口令过期时带上新密码：
+
+```bash
+.\v5vpn-rea.exe -cli -connect "<gateway-name>" -user "<username>" -pwd "<old-password>" -new-pwd "<new-password>"
+```
+
+客户端会先用旧密码登录；只有网关返回 `0x100`（口令过期）时才执行改密。若密码未过期，则按旧密码正常连接，`-new-pwd` 不生效。
+
+#### 证书登录与证书管理：
+
+```bash
+# 查看本地已导入的所有可用证书：
+.\v5vpn-rea.exe -list-certs
+
+# 导入 .p12 或 .pfx 客户端证书文件：
+.\v5vpn-rea.exe -import-cert "path/to/cert.p12" -cert-alias "我的生产证书" -cert-pwd "证书密码"
+
+# 使用已导入证书直连网关（支持指定证书 ID 或别名）：
+.\v5vpn-rea.exe -cli -connect "<gateway-name>" -cert "<cert-id-or-alias>"
+
+# 使用外部未导入证书文件直连网关：
+.\v5vpn-rea.exe -cli -connect "<gateway-name>" -cert "path/to/cert.p12" -cert-pwd "证书密码"
+```
+
+#### 口令 + 证书双因子登录：
+
+网关同时要求口令与客户端证书时，加 `-pwd-cert`：口令先提交到
+`/vpn/user/auth/password`；网关在结果码中要求证书因子（`0x2`）后，
+再于同一会话上把客户端证书经 `/vpn/user/auth/cert` 呈递（两步串行，
+证书经 TLS 握手上送、请求无正文）。界面上无需任何预选：固定表单提交
+口令后，客户端弹出证书模态，选中证书呈递即可（见 `docs/auth-flow.md`）。
+
+```bash
+# 已导入证书（ID 或别名）+ 账号口令：
+.\v5vpn-rea.exe -cli -connect "<gateway-name>" -pwd-cert -cert "<cert-id-or-alias>" -user "<username>" -pwd "<password>"
+
+# 外部 .p12 文件 + 账号口令：
+.\v5vpn-rea.exe -cli -connect "<gateway-name>" -pwd-cert -cert "path/to/cert.p12" -cert-pwd "<证书口令>" -user "<username>" -pwd "<password>"
+```
+
 ---
 
 ## 6. 项目目录结构
@@ -148,16 +215,19 @@ http://127.0.0.1:45678
 ```
 v5vpn-rea/
 ├── internal/             # 内部 Go 源码（不对外暴露 import 路径）
+│   ├── atrust/           # 深信服 aTrust 零信任协议客户端（登录链、流式隧道、资源）
+│   ├── certstore/        # 客户端证书存储（.p12/.pfx 导入、解析与管理）
 │   ├── cmd/              # 入口程序 (MyGo 桌面窗口生命周期、系统托盘、CLI分发)
-│   │   └── ui/           # 嵌入式响应式前端界面 (HTML5 / CSS3 / ES6)
+│   │   └── ui/           # 嵌入式响应式前端界面 (HTML5 / CSS3 / ES6，v5vpn/ 与 atrust/ 两套)
 │   ├── config/           # 配置文件解析与本地凭证导入 (setting.xml)
 │   ├── crypto/           # DES-CBC / AES-128-CBC 编解码核心算法实现
 │   ├── protocol/         # V5VPN 网关 REST/HTTPS 协议客户端与心跳管理器
 │   ├── proxy/            # 本地 SOCKS5/HTTP 代理与 SSL HTTP CONNECT 隧道引擎
 │   └── service/          # 供 MyGo 前端调用的强类型 IPC 业务服务
 ├── configs/              # 本地运行配置（含保存凭证，已移出版本控制）
-├── assets/               # 原创多分辨率盾牌图标与静态资源
-├── docs/                 # 逆向分析参考资料与发布检查清单
+├── assets/               # 图标源文件 icon.svg 与由它生成的各尺寸 PNG/ICO
+├── docs/                 # 分析研究参考资料与发布检查清单
+├── test/                 # 测试与 mock 网关（v5vpn / atrust），UI E2E 脚本
 ├── build.bat             # Windows 一键构建脚本
 ├── go.mod
 └── README.md
@@ -197,6 +267,25 @@ go tool mygo build -platform windows/amd64,linux/amd64,darwin/arm64 -upload
 / `.deb` 等。`.gitignore` 已把 `mygo-update.key`、`mygo-update.pub` 与
 `/build/` 排除，私钥不会入库。
 
+### 8.1 发版流程
+
+日常开发 merge 到 `master` **不会**产生 Release：`.github/workflows/release.yml`
+只在推送 `v*` tag 时触发。正式发版需要同步版本号（`mygo.json`、
+`internal/cmd/main.go`、两套界面 `internal/cmd/ui/{v5vpn,atrust}/index.html`、
+`CHANGELOG.md`），
+提交后推送 tag：
+
+```bash
+git tag -a v0.2.1 -m "v0.2.1 - 简要说明"
+git push origin v0.2.1
+```
+
+workflow 会自动创建 draft、构建三平台产物，全部通过后转为正式发布，
+发布说明取自 `CHANGELOG.md` 对应段落（中文）。
+
+完整步骤、发布后验证命令、修改历史 Release 说明的方法以及常见问题，
+见 **[docs/RELEASING.md](docs/RELEASING.md)**。
+
 ## 9. 自更新与签名
 
 mygo 内建了 ed25519 签名的自更新机制。`mygo.json` 的 `updates.publicKey`
@@ -214,10 +303,16 @@ mygo 内建了 ed25519 签名的自更新机制。`mygo.json` 的 `updates.publi
 | 平台 | setting.xml 实际存储位置 |
 |:---|:---|
 | Windows | `%APPDATA%\v5vpn-rea\setting.xml` |
-| Linux | `~/.local/share/v5vpn-rea/setting.xml` |
+| Linux | `~/.config/v5vpn-rea/setting.xml`（或 `$XDG_CONFIG_HOME/v5vpn-rea/setting.xml`） |
 | macOS | `~/Library/Application Support/v5vpn-rea/setting.xml` |
 
-这些目录由程序启动时直接确定。网关、记住的用户名和密码只写在这台电脑的 `setting.xml` 里，不会进入 Git 仓库。**自更新不会擦掉用户配置**，因为 mygo build 替换的是应用目录，而 setting.xml 不在那里。
+这些目录由 `mygo.App.Path(PathUserData)` 解析（`os.UserConfigDir()` 拼上
+应用名），未初始化时回退到 `DefaultUserDataDir()`。`mygo build` 从 `mygo.json` 的 `name` 取得应用名；`go build`
+开发者构建没有版本资源，因此 `main` 里通过 `mygo.App.SetName(AppName)`
+显式设置为同一个名字，两种构建读写同一份 `setting.xml`
+（`TestAppNameMatchesMygoJSON` 保证 `mygo.json` 与常量不漂移）。
+**自更新不会擦掉用户配置**，
+因为 mygo build 把应用目录整体替换，而 setting.xml 不再放在那里。
 
 如果想使用旧版「exe 同目录」的布局（例如便携式部署），把 `setting.xml`
 放在可执行文件旁边即可——`config.LoadSettingXML` 会按以下顺序回退：
@@ -227,13 +322,37 @@ mygo 内建了 ed25519 签名的自更新机制。`mygo.json` 的 `updates.publi
 3. 可执行文件目录
 4. `configs/`（源码树布局）
 
-## 11. 贡献
+## 11. 本地模拟服务端（Mock Server）
+
+仓库内置了针对网御星云 / 启明星辰 V5VPN 网关的独立 HTTPS 模拟测试服务，方便在无真实网关环境下做双因素、改密等全流程断网调试：
+
+```bash
+# 启动 V5VPN 模拟服务端（默认 127.0.0.1:8443，模式为口令+证书双因素）
+go run ./cmd/mock-v5vpn
+
+# 可选模式：pwd-cert (双因素), pwd-cert-sms (口令+证书+短信三因素链), pwd-only (单口令), pwd-change (改密挑战), err-auth (认证失败), token (令牌), sms (口令+短信)
+go run ./cmd/mock-v5vpn -mode pwd-only
+
+# 启动 aTrust 模拟服务端
+go run ./cmd/mock-atrust -addr 127.0.0.1:8443
+
+# 客户端协议级端到端测试工具（对撞模拟服务端）
+go run ./cmd/e2e-v5vpn -gw 127.0.0.1 -port 8443 -user admin -pwd admin123
+go run ./cmd/e2e-atrust -gw https://127.0.0.1:8443 -user user1@local -pass any
+```
+
+启动后可在浏览器打开 `https://127.0.0.1:8443/` 仪表盘实时观察请求流量或动态切换模式。
+
+## 12. 贡献
 
 - 在 issue、PR、commit message 中**不要**粘贴真实网关地址、账号或密码
   （DES 密文同样不应粘贴，凭证扫描器会批量尝试）；
 - 修改协议相关代码前先在私有分支跑通两套测试：单元测试 + `go test
   -short` 跳过的集成测试需要自行提供 `GATEWAY_IP / GATEWAY_PORT /
   GATEWAY_USER / GATEWAY_PASSWORD` 环境变量；
+- **提交/推送前的完整测试清单（`go test` ≠ 测完，UI E2E 不进 CI 必须本机跑）
+  见 [`AGENTS.md`](AGENTS.md)**：改动登录链 / 认证 / 资源代理时加跑
+  `bash test/run.sh ui v5vpn` 或 `v5vpn-multi`，报告与截图可作 PR 证据；
 - UI 改动请附前后对比截图，CSS 改动请确认在 1280x800 与 1920x1080
   两个分辨率下都不破布局。
 

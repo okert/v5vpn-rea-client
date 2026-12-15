@@ -36,6 +36,12 @@ type ProxyManager struct {
 	Logger      func(level string, format string, args ...any)
 	mu          sync.Mutex
 	closed      bool
+	// ClientCert is presented during the gateway TLS handshake when the
+	// session was authenticated with a certificate. Gateways that require
+	// client certificates for /vpn/user/auth/cert usually require them for
+	// tunnel connections as well; omitting it here yields a successful login
+	// where every forwarded connection is reset.
+	ClientCert *tls.Certificate
 }
 
 type routeRule struct {
@@ -135,6 +141,9 @@ func resourceTargets(res protocol.TCPUDPResource) []string {
 		}
 		targets = append(targets, addr)
 	}
+	if len(targets) == 0 && strings.TrimSpace(res.Addr) != "" {
+		targets = append(targets, strings.TrimSpace(res.Addr))
+	}
 	return targets
 }
 
@@ -150,8 +159,8 @@ func compileRules(resources []protocol.TCPUDPResource) []routeRule {
 	var rules []routeRule
 	for _, res := range resources {
 		ports := parsePorts(res.Port)
-		for _, ipCfg := range res.IPConfigs {
-			start, end, ok := parseIPv4Range(ipCfg.Addr)
+		for _, target := range resourceTargets(res) {
+			start, end, ok := parseIPv4Range(target)
 			if !ok {
 				continue
 			}
@@ -467,10 +476,12 @@ func splitHostPortDefault(hostHeader string, u *url.URL) (string, string, error)
 
 func (pm *ProxyManager) dialTunnel(targetIP string, targetPort int, mapID string) (net.Conn, error) {
 	gwAddr := fmt.Sprintf("%s:%d", pm.GatewayIP, pm.GatewayPort)
-	remoteConn, err := tls.Dial("tcp", gwAddr, &tls.Config{
-		InsecureSkipVerify: true,
-		MinVersion:         tls.VersionTLS10,
-	})
+	tlsConfig := protocol.GatewayTLSConfig()
+	if pm.ClientCert != nil {
+		tlsConfig.Certificates = []tls.Certificate{*pm.ClientCert}
+	}
+
+	remoteConn, err := tls.Dial("tcp", gwAddr, tlsConfig)
 	if err != nil {
 		return nil, err
 	}

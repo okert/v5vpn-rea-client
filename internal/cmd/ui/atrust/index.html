@@ -3,24 +3,50 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>V5VPN 安全客户端</title>
-  <script>
-    if (location.hash === '#connected') document.documentElement.classList.add('start-connected');
-  </script>
+  <title>aTrust 零信任客户端</title>
   <link rel="stylesheet" href="style.css">
-  <link rel="icon" type="image/png" href="icon.png">
+  <script>
+    // Apply the cached theme before first paint; app.js reconciles it with
+    // setting.xml once the config arrives. Both UIs share this origin and key.
+    (function () {
+      try {
+        var saved = localStorage.getItem('v5vpn-rea-theme');
+        document.documentElement.setAttribute('data-theme', saved === 'light' ? 'light' : 'dark');
+      } catch (e) {
+        document.documentElement.setAttribute('data-theme', 'dark');
+      }
+    })();
+  </script>
+  <link rel="icon" type="image/png" href="../icon.png">
 </head>
 <body>
-  <!-- ==================== 1. 登录前视图 (未登录时居中精简展示) ==================== -->
+  <!-- ==================== 1. 登录前视图 ==================== -->
+  <!--
+    aTrust 界面与 V5VPN 界面是两套独立前端，不是同一页面的运行时裁剪。
+    这里刻意不出现：加密算法（aTrust 的 TLS 配置固定）、图形验证码、
+    证书登录、修改密码 —— 这些能力 aTrust 后端都没有对应实现，
+    留着只会让用户点到一个必然失败的按钮。
+  -->
   <div id="view-login" class="view-login">
     <div class="login-wrapper">
       <div class="login-card">
+        <button type="button" class="theme-toggle js-theme-toggle" title="切换浅色/深色主题" aria-label="切换浅色/深色主题">
+          <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+        </button>
         <div class="login-header">
           <div class="brand-logo-wrap">
-            <img src="icon.png" width="68" height="68" alt="V5VPN Logo" class="brand-img">
+            <img src="../icon.png" width="68" height="68" alt="aTrust Logo" class="brand-img">
           </div>
-          <h1 class="brand-title">V5VPN 客户端 <span class="version-badge">v0.1.12</span></h1>
-          <p class="brand-subtitle">安全应用层 SSL-VPN 代理系统</p>
+          <h1 class="brand-title">aTrust 零信任 <span class="version-badge">v0.7.1</span></h1>
+          <p class="brand-subtitle">零信任接入客户端</p>
+        </div>
+
+        <!-- 协议界面切换。整套前端按协议分家，这里只做整页跳转；
+             跳转不影响后端会话，连接状态仍由各自的服务保持。 -->
+        <div class="proto-switch">
+          <span class="proto-switch-current">当前界面：aTrust</span>
+          <a class="proto-switch-link" href="/v5vpn/">切换到 V5VPN →</a>
         </div>
 
         <div id="login-alert" class="alert-box" style="display: none;"></div>
@@ -29,7 +55,7 @@
           <!-- 网关选择与设置 -->
           <div class="form-group">
             <div class="label-row">
-              <label for="gateway-select">网关节点：</label>
+              <label for="gateway-select">零信任网关：</label>
               <button type="button" id="open-settings-btn" class="settings-trigger-btn" title="网关配置管理">⚙️ 切换/设置网关</button>
             </div>
             <div class="select-wrapper">
@@ -37,7 +63,7 @@
             </div>
             <div id="gateway-info-bar" class="gateway-info-bar">
               <span id="gw-ip-port" class="info-pill">--</span>
-              <span id="gw-algo-tag" class="algo-pill">国际标准 TLS</span>
+              <span class="algo-pill proto-atrust">aTrust</span>
             </div>
           </div>
 
@@ -46,7 +72,7 @@
             <label for="username-input">用户名：</label>
             <div class="input-with-icon">
               <span class="input-icon">👤</span>
-              <input type="text" id="username-input" class="form-control" placeholder="请输入 VPN 用户名" autocomplete="username">
+              <input type="text" id="username-input" class="form-control" placeholder="请输入零信任账号" autocomplete="username">
             </div>
           </div>
 
@@ -58,12 +84,6 @@
               <input type="password" id="password-input" class="form-control" placeholder="请输入登录密码" autocomplete="current-password">
               <button type="button" id="toggle-pwd-btn" class="icon-suffix-btn" title="显示/隐藏密码">👁</button>
             </div>
-          </div>
-
-          <!-- 验证码（网关需要时出现） -->
-          <div class="form-group" id="verifycode-group" style="display: none;">
-            <label for="verifycode-input">图形验证码：</label>
-            <input type="text" id="verifycode-input" class="form-control" placeholder="请输入验证码">
           </div>
 
           <!-- 选项 -->
@@ -88,7 +108,7 @@
         </form>
 
         <div class="login-footer">
-          <span>V5VPN Client <span class="app-version-text">v0.1.12</span> &bull; 免驱应用层隧道架构</span>
+          <span>aTrust Client <span class="app-version-text">v0.7.1</span> &bull; 零信任接入</span>
           <div class="footer-links">
             <a href="https://github.com/hygkui/v5vpn-rea-client" class="github-link js-open-external" data-url="https://github.com/hygkui/v5vpn-rea-client" title="在浏览器中打开 GitHub 仓库">
             <svg class="github-icon" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
@@ -98,17 +118,18 @@
             <button type="button" class="github-link js-check-updates" title="检查是否有新版本">⬇ 检查更新</button>
           </div>
         </div>
+      </div>
     </div>
   </div>
 
-  <!-- ==================== 2. 登录后视图 (连接成功后展示) ==================== -->
-  <div id="view-connected" class="view-connected">
+  <!-- ==================== 2. 登录后视图 (工作台) ==================== -->
+  <div id="view-connected" class="view-connected" style="display: none;">
     <!-- 顶部状态栏 -->
     <header class="connected-header">
       <div class="header-brand">
-        <img src="icon.png" width="38" height="38" alt="Logo" class="header-logo">
+        <img src="../icon.png" width="38" height="38" alt="Logo" class="header-logo">
         <div class="header-titles">
-          <div class="header-main-title">V5VPN 安全隧道 <span class="version-badge">v0.1.12</span></div>
+          <div class="header-main-title">aTrust 零信任隧道 <span class="version-badge">v0.7.1</span></div>
           <div class="header-sub-meta">
             <span class="live-dot"></span>
             <span id="connected-gw-name">已连接</span>
@@ -116,6 +137,10 @@
         </div>
       </div>
       <div class="header-actions">
+        <button type="button" class="theme-toggle js-theme-toggle" title="切换浅色/深色主题" aria-label="切换浅色/深色主题">
+          <svg class="theme-icon theme-icon-moon" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>
+          <svg class="theme-icon theme-icon-sun" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>
+        </button>
         <button id="disconnect-btn" class="btn btn-danger">
           <span>🛑 断开连接</span>
         </button>
@@ -132,7 +157,7 @@
             <div class="stat-value">
               <span class="status-pill status-connected">
                 <span class="status-dot"></span>
-                <span>已连接 (隧道运行中)</span>
+                <span>已连接 (零信任会话运行中)</span>
               </span>
             </div>
           </div>
@@ -145,31 +170,41 @@
             <div id="session-ip-val" class="stat-value">-</div>
           </div>
           <div class="status-col">
-            <div class="stat-label">本地 SOCKS5 代理</div>
-            <div class="stat-value"><code id="socks-proxy-val">-</code></div>
-          </div>
-          <div class="status-col">
-            <div class="stat-label">本地 HTTP 代理</div>
-            <div class="stat-value"><code id="http-proxy-val">-</code></div>
+            <div class="stat-label">会话 ID (Session)</div>
+            <div class="stat-value"><code id="session-id-val">-</code></div>
           </div>
         </div>
       </section>
 
-      <!-- 受保护的内网资源 -->
+      <!-- 受保护的应用 -->
       <section class="card resources-card">
         <div class="card-header">
           <div class="card-title-group">
-            <h2 class="card-title">受保护的内网资源</h2>
-            <span class="badge badge-primary"><span id="res-count">0</span> 个资源</span>
+            <h2 class="card-title">受保护的零信任应用</h2>
+            <span class="badge badge-primary"><span id="res-count">0</span> 个应用</span>
+            <span id="res-loading-badge" class="badge badge-loading" style="display: none;">
+              <span class="mini-spinner"></span> 正在拉取应用列表...
+            </span>
           </div>
-          <button id="toggle-logs-btn" class="btn btn-secondary btn-sm">📋 运行日志</button>
+          <div class="header-action-group">
+            <button id="refresh-resources-btn" class="btn btn-secondary btn-sm" style="display: none;">🔄 重新拉取应用</button>
+            <button id="toggle-logs-btn" class="btn btn-secondary btn-sm">📋 运行日志</button>
+          </div>
+        </div>
+
+        <div id="resource-error-banner" class="resource-error-banner" style="display: none;">
+          <span class="resource-error-icon">⚠️</span>
+          <div class="resource-error-body">
+            <strong>已连接 aTrust，但获取应用列表失败</strong>
+            <div id="resource-error-text" class="resource-error-detail"></div>
+          </div>
         </div>
 
         <div class="table-container">
           <table class="data-table">
             <thead>
               <tr>
-                <th>资源名称</th>
+                <th>应用名称</th>
                 <th>协议</th>
                 <th>远程内网目标</th>
                 <th>本地代理地址 (Local Proxy)</th>
@@ -179,7 +214,7 @@
             </thead>
             <tbody id="resources-tbody">
               <tr>
-                <td colspan="6" class="empty-state">正在获取受保护资源...</td>
+                <td colspan="6" class="empty-state">正在获取受保护应用...</td>
               </tr>
             </tbody>
           </table>
@@ -188,10 +223,9 @@
         <div class="resource-tip-banner">
           <div class="tip-icon">💡</div>
           <div class="tip-body">
-            <strong>内网资源访问指南：</strong>
-            本客户端只在本机监听代理，不修改系统网关、路由或系统代理。把浏览器或客户端的代理设为表格里的
-            <strong>SOCKS5</strong>（默认 <strong>127.0.0.1:2080</strong>）或 <strong>HTTP</strong>（默认 <strong>127.0.0.1:2081</strong>），
-            再访问表格中的内网地址。不在授权范围内的目标会被拒绝，其它软件的流量不受影响。
+            <strong>零信任应用访问指南：</strong>
+            本客户端把应用映射到本机 <strong>本地代理地址 (127.0.0.1:端口)</strong>。
+            点击 <strong>【在浏览器打开】</strong> 即可通过零信任隧道访问受保护的内网系统。
           </div>
         </div>
       </section>
@@ -213,7 +247,7 @@
 
     <!-- 底部 GitHub 开源入口 -->
     <footer class="connected-footer">
-      <span>V5VPN Client <span class="app-version-text">v0.1.12</span> &bull; 免驱应用层隧道架构</span>
+      <span>aTrust Client <span class="app-version-text">v0.7.1</span> &bull; 零信任接入</span>
       <span class="footer-sep">&bull;</span>
       <a href="https://github.com/hygkui/v5vpn-rea-client" class="github-link js-open-external" data-url="https://github.com/hygkui/v5vpn-rea-client" title="在浏览器中打开 GitHub 仓库">
         <svg class="github-icon" viewBox="0 0 16 16" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg>
@@ -225,17 +259,17 @@
   </div>
 
   <!-- ==================== 3. 网关配置与切换弹窗 (Modal) ==================== -->
+  <!-- 没有「加密模式」列：aTrust 的 TLS 参数是固定的，这个字段对它没有意义。 -->
   <div id="settings-modal" class="modal-overlay" style="display: none;">
     <div class="modal-dialog">
       <div class="modal-header">
-        <h3 class="modal-title">⚙️ VPN 网关配置与管理</h3>
+        <h3 class="modal-title">⚙️ aTrust 网关配置与管理</h3>
         <button type="button" id="close-modal-btn" class="modal-close-btn" title="关闭">&times;</button>
       </div>
 
       <div class="modal-body">
         <div class="modal-section-header">
-          <h4>已保存的网关列表</h4>
-          <button id="reload-orig-btn" class="btn btn-secondary btn-sm">从 setting.xml 重新同步</button>
+          <h4>已保存的 aTrust 网关</h4>
         </div>
 
         <div class="table-container modal-table">
@@ -244,7 +278,7 @@
               <tr>
                 <th>网关名称</th>
                 <th>IP 地址与端口</th>
-                <th>加密模式</th>
+                <th>协议</th>
                 <th>已存账号</th>
                 <th>操作</th>
               </tr>
@@ -254,15 +288,11 @@
         </div>
 
         <div class="add-gw-card">
-          <h4>添加新网关配置</h4>
+          <h4>➕ 添加新的 aTrust 网关</h4>
           <div class="gw-inputs-grid">
-            <input type="text" id="new-gw-name" class="form-control" placeholder="网关名称 (如: 测试节点)">
-            <input type="text" id="new-gw-ip" class="form-control" placeholder="网关 IP 或域名">
-            <input type="number" id="new-gw-port" class="form-control" placeholder="端口" value="443">
-            <select id="new-gw-algo" class="form-control">
-              <option value="0">国际标准 TLS</option>
-              <option value="1">国密 GM/SM</option>
-            </select>
+            <input type="text" id="new-gw-name" class="form-control" placeholder="网关名称 (最多20字)" maxlength="20">
+            <input type="text" id="new-gw-ip" class="form-control" placeholder="零信任网关 IP 或域名" maxlength="64">
+            <input type="number" id="new-gw-port" class="form-control" placeholder="端口" value="443" min="1" max="65535">
             <button id="add-gw-btn" class="btn btn-primary">添加网关</button>
           </div>
         </div>

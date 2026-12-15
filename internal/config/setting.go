@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/hygkui/v5vpn-rea-client/internal/crypto"
@@ -32,6 +33,10 @@ type CommonXML struct {
 	Remember   int `xml:"remember,attr"`
 	AutoLogin  int `xml:"autologin,attr"`
 	TrayNotify int `xml:"trayNotify,attr"`
+	// Theme is an application-level UI preference. Omitted when unset so
+	// files written by this client stay compatible with the original
+	// V5VPN client, and an absent attribute keeps the historical dark UI.
+	Theme string `xml:"theme,attr,omitempty"`
 }
 
 type GatewayList struct {
@@ -45,15 +50,29 @@ type GatewayXML struct {
 	IP      string   `xml:"Ip,attr"`
 	Port    int      `xml:"Port,attr"`
 	Algo    int      `xml:"algo,attr"` // 0: Standard, 1: GM/国密
-	User    UserList `xml:"USER"`
+	// Protocol selects the backend for this gateway. Omitted when empty so
+	// the file stays readable by the original V5VPN client, which has no
+	// such attribute; and an absent attribute means V5VPN on read-back,
+	// which is exactly the zero-value semantics GatewayProfile relies on.
+	Protocol string   `xml:"protocol,attr,omitempty"`
+	User     UserList `xml:"USER"`
 }
 
 type UserList struct {
-	LastUserName  string    `xml:"LastUserName,attr"`
-	AuthType      int       `xml:"authtype,attr"`
-	CertType      int       `xml:"certtype,attr"`
-	CertAutoLogin int       `xml:"certautologin,attr"`
-	Users         []UserXML `xml:",any"`
+	LastUserName  string `xml:"LastUserName,attr"`
+	AuthType      int    `xml:"authtype,attr"`
+	CertType      int    `xml:"certtype,attr"`
+	CertAutoLogin int    `xml:"certautologin,attr"`
+	// CertWithPassword marks a "password + certificate" login: the gateway
+	// requires both factors. authtype stays 0 (password) so the original
+	// client still reads the entry the way it wrote it; this attribute is
+	// omitted when false.
+	CertWithPassword int `xml:"certwithpwd,attr,omitempty"`
+	// CertID records the certificate selected for certificate login. The
+	// original client has no such attribute; it is omitted when empty so the
+	// file stays readable by it.
+	CertID string    `xml:"certid,attr,omitempty"`
+	Users  []UserXML `xml:",any"`
 }
 
 type UserXML struct {
@@ -74,13 +93,82 @@ type UserAccount struct {
 
 // GatewayProfile represents a VPN Gateway configuration
 type GatewayProfile struct {
-	ID            string        `json:"id"`
-	Name          string        `json:"name"`
-	IP            string        `json:"ip"`
-	Port          int           `json:"port"`
-	Algo          int           `json:"algo"` // 0: Standard, 1: 国密
-	LastUserName  string        `json:"lastUserName"`
-	SavedAccounts []UserAccount `json:"savedAccounts"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	IP            string `json:"ip"`
+	Port          int    `json:"port"`
+	Algo          int    `json:"algo"` // 0: Standard, 1: 国密
+	LastUserName  string `json:"lastUserName"`
+	AuthType      int    `json:"authType"`      // 0: password, 1: certificate, 2: anonymous
+	CertType      int    `json:"certType"`      // 0: file, 2: USB key (1 was the system store, removed)
+	CertAutoLogin bool   `json:"certAutoLogin"` // remember the certificate login
+	// CertWithPassword selects the third login method: the gateway demands a
+	// password and a client certificate at the same time.
+	CertWithPassword bool          `json:"certWithPassword"`
+	SelectedCertID   string        `json:"selectedCertId"`
+	SavedAccounts    []UserAccount `json:"savedAccounts"`
+
+	// Protocol selects which backend serves this gateway.
+	//
+	// Empty means V5VPN. That zero value is deliberate: existing
+	// setting.xml files have no such field, so they deserialize to ""
+	// and keep working without any migration. Only an explicit "atrust"
+	// / "univpn" routes the gateway to the matching backend.
+	//
+	// Protocol is a property of the *gateway*, not a global switch —
+	// that is what lets the backends coexist in one install without
+	// V5VPN's path being touched (see ATRUST_PROTOCOL_ANALYSIS.md §14.5;
+	// UniVPN 侧同理，见 docs/auth-flow.md 与 .backup/univpn/spec/08)。
+	Protocol string `json:"protocol,omitempty"`
+}
+
+// Gateway protocol values. Empty string is V5VPN by convention, not by
+// constant, so that untouched config files keep working.
+const (
+	ProtocolV5VPN  = "v5vpn"
+	ProtocolATrust = "atrust"
+	ProtocolUniVPN = "univpn"
+)
+
+// EffectiveProtocol returns the protocol to use for this gateway,
+// normalizing the empty string to ProtocolV5VPN.
+func (g GatewayProfile) EffectiveProtocol() string {
+	switch g.Protocol {
+	case ProtocolATrust:
+		return ProtocolATrust
+	case ProtocolUniVPN:
+		return ProtocolUniVPN
+	default:
+		return ProtocolV5VPN
+	}
+}
+
+// IsATrust reports whether this gateway is served by the aTrust backend.
+func (g GatewayProfile) IsATrust() bool {
+	return g.EffectiveProtocol() == ProtocolATrust
+}
+
+// UI theme values. An empty string is historical "dark": every config file
+// written before this setting existed had no theme attribute, and defaulting
+// to dark keeps those installs visually unchanged after an update.
+const (
+	ThemeDark  = "dark"
+	ThemeLight = "light"
+)
+
+// EffectiveTheme normalizes the stored preference to one of the two themes
+// the UI actually implements. Unknown values fall back to dark instead of
+// leaving the page in an unstyled in-between state.
+func EffectiveTheme(theme string) string {
+	if theme == ThemeLight {
+		return ThemeLight
+	}
+	return ThemeDark
+}
+
+// IsUniVPN reports whether this gateway is served by the UniVPN backend.
+func (g GatewayProfile) IsUniVPN() bool {
+	return g.EffectiveProtocol() == ProtocolUniVPN
 }
 
 // AppConfig represents application settings used by the client
@@ -91,6 +179,8 @@ type AppConfig struct {
 	Remember       bool             `json:"remember"`
 	HideToTray     bool             `json:"hideToTray"`
 	Gateways       []GatewayProfile `json:"gateways"`
+	// Theme is the UI color scheme. Empty means dark (legacy configs).
+	Theme string `json:"theme,omitempty"`
 }
 
 // userDataDir is the per-user application data directory where the
@@ -157,12 +247,17 @@ func configCandidates() []string {
 // empty string if none has been set.
 func UserDataDir() string { return userDataDir }
 
-// SaveSettingXML writes the config back to its source file. If a per-user
-// data directory has been configured, the file is created there
-// (preserving the location LoadSettingXML picked up on startup) so an
-// updater-driven application-directory replacement does not erase the
-// operator's saved credentials.
+// SaveSettingXML writes the config back to the file it was loaded from.
+//
+// Writing back to cfg.SourcePath (when the loader found one) is what makes
+// portable deployments work: read exe/setting.xml, edit it, and the edit must
+// land in that same file. Preferring userDataDir unconditionally would create
+// a second copy there that then shadows the portable file on the next start,
+// which looks exactly like "my changes disappeared after a restart".
 func (cfg *AppConfig) saveToConfiguredPath(targetPath string) error {
+	if targetPath == "" && cfg.SourcePath != "" {
+		targetPath = cfg.SourcePath
+	}
 	if targetPath == "" {
 		dir := DefaultUserDataDir()
 		if dir == "" {
@@ -214,6 +309,7 @@ func LoadSettingXML(path string) (*AppConfig, error) {
 		Remember:       raw.Common.Remember == 1,
 		HideToTray:     raw.Common.HideToTray == 1,
 		Gateways:       make([]GatewayProfile, 0, len(raw.Gateway.Gateways)),
+		Theme:          raw.Common.Theme,
 	}
 
 	for idx, gw := range raw.Gateway.Gateways {
@@ -224,13 +320,19 @@ func LoadSettingXML(path string) (*AppConfig, error) {
 		}
 
 		profile := GatewayProfile{
-			ID:            id,
-			Name:          name,
-			IP:            gw.IP,
-			Port:          gw.Port,
-			Algo:          gw.Algo,
-			LastUserName:  gw.User.LastUserName,
-			SavedAccounts: make([]UserAccount, 0, len(gw.User.Users)),
+			ID:               id,
+			Name:             name,
+			IP:               gw.IP,
+			Port:             gw.Port,
+			Algo:             gw.Algo,
+			Protocol:         gw.Protocol,
+			LastUserName:     gw.User.LastUserName,
+			AuthType:         gw.User.AuthType,
+			CertType:         gw.User.CertType,
+			CertAutoLogin:    gw.User.CertAutoLogin == 1,
+			CertWithPassword: gw.User.CertWithPassword == 1,
+			SelectedCertID:   gw.User.CertID,
+			SavedAccounts:    make([]UserAccount, 0, len(gw.User.Users)),
 		}
 
 		for _, u := range gw.User.Users {
@@ -250,10 +352,12 @@ func LoadSettingXML(path string) (*AppConfig, error) {
 	return cfg, nil
 }
 
-// SaveSettingXML serializes AppConfig back to setting.xml. If the
-// caller has configured a per-user data directory via SetUserDataDir,
-// the file is created there so an updater-driven replacement of the
-// application directory does not erase the operator's saved credentials.
+// SaveSettingXML serializes AppConfig back to setting.xml. With no target
+// path it writes to the file the config was loaded from (cfg.SourcePath), so
+// a portable setting.xml next to the executable keeps receiving edits; a
+// config with no source file is created in the per-user data directory
+// configured via SetUserDataDir. Together this keeps an updater-driven
+// replacement of the application directory from erasing saved credentials.
 func (cfg *AppConfig) SaveSettingXML(targetPath string) error {
 	if targetPath == "" {
 		return cfg.saveToConfiguredPath("")
@@ -275,6 +379,7 @@ func (cfg *AppConfig) saveToPath(targetPath string) error {
 			HideToTray: boolToInt(cfg.HideToTray),
 			Remember:   boolToInt(cfg.Remember),
 			AutoLogin:  boolToInt(cfg.AutoLogin),
+			Theme:      cfg.Theme,
 		},
 		Gateway: GatewayList{
 			LastUseGateway: cfg.LastUseGateway,
@@ -285,14 +390,20 @@ func (cfg *AppConfig) saveToPath(targetPath string) error {
 	for i, gw := range cfg.Gateways {
 		gwTag := fmt.Sprintf("Gateway%d", i)
 		gwXML := GatewayXML{
-			XMLName: xml.Name{Local: gwTag},
-			Name:    gw.Name,
-			IP:      gw.IP,
-			Port:    gw.Port,
-			Algo:    gw.Algo,
+			XMLName:  xml.Name{Local: gwTag},
+			Name:     gw.Name,
+			IP:       gw.IP,
+			Port:     gw.Port,
+			Algo:     gw.Algo,
+			Protocol: gw.Protocol,
 			User: UserList{
-				LastUserName: gw.LastUserName,
-				Users:        make([]UserXML, 0, len(gw.SavedAccounts)),
+				LastUserName:     gw.LastUserName,
+				AuthType:         gw.AuthType,
+				CertType:         gw.CertType,
+				CertAutoLogin:    boolToInt(gw.CertAutoLogin),
+				CertWithPassword: boolToInt(gw.CertWithPassword),
+				CertID:           gw.SelectedCertID,
+				Users:            make([]UserXML, 0, len(gw.SavedAccounts)),
 			},
 		}
 
@@ -337,4 +448,30 @@ func (cfg *AppConfig) FindGateway(identifier string) *GatewayProfile {
 		}
 	}
 	return nil
+}
+
+// Clone returns a deep copy of the gateway profile. SavedAccounts is the only
+// reference field; slices.Clone keeps nil as nil, so an absent account list
+// stays distinguishable from an empty one for SaveGateway's preservation rule.
+func (gw GatewayProfile) Clone() GatewayProfile {
+	clone := gw
+	clone.SavedAccounts = slices.Clone(gw.SavedAccounts)
+	return clone
+}
+
+// Snapshot returns a deep copy of the configuration. Callers that expose the
+// config outside the lock (the HTTP API, the tray menu) must use this instead
+// of sharing the live pointer with the writers that mutate it.
+func (cfg *AppConfig) Snapshot() *AppConfig {
+	if cfg == nil {
+		return nil
+	}
+	snapshot := *cfg
+	if cfg.Gateways != nil {
+		snapshot.Gateways = make([]GatewayProfile, len(cfg.Gateways))
+		for i, gw := range cfg.Gateways {
+			snapshot.Gateways[i] = gw.Clone()
+		}
+	}
+	return &snapshot
 }
