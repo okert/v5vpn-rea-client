@@ -680,10 +680,6 @@ func (s *VPNService) enterConnected(client *protocol.Client, username string, ce
 	s.Log("SUCCESS", "Authentication succeeded; loading protected resources in the background...")
 	go s.loadResources(client, cert)
 
-	socks, httpProxy := "", ""
-	if proxyMgr != nil {
-		socks, httpProxy = proxyMgr.SOCKSAddr, proxyMgr.HTTPAddr
-	}
 	return map[string]any{
 		"status":        "Connected",
 		"username":      username,
@@ -769,7 +765,11 @@ func (s *VPNService) loadResources(client *protocol.Client, cert *tls.Certificat
 	s.resourceError = ""
 	s.StatusDetail = fmt.Sprintf("Connected as %s (%d resources active, %d web)",
 		resourceDisplayUser(client), len(resources), len(webResources))
+	fn := s.OnStatusChange
 	s.mu.Unlock()
+	if fn != nil {
+		go fn("Connected")
+	}
 
 	for _, wp := range staleWebProxies {
 		wp.Stop()
@@ -1056,7 +1056,11 @@ func (s *VPNService) RefreshResources() (map[string]any, error) {
 	s.resourceError = ""
 	s.StatusDetail = fmt.Sprintf("Connected as %s (%d resources active, %d web)",
 		resourceDisplayUser(client), len(resources), len(webResources))
+	fn := s.OnStatusChange
 	s.mu.Unlock()
+	if fn != nil {
+		go fn("Connected")
+	}
 	if staleProxy != nil {
 		staleProxy.Stop()
 	}
