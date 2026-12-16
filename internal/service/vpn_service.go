@@ -777,6 +777,7 @@ func (s *VPNService) loadResources(client *protocol.Client, cert *tls.Certificat
 	// 代理白名单与 PAC 规则同步刷新（资源地址可能变化）。
 	s.syncWebProxyHosts()
 	s.syncSystemPAC(len(webResources) > 0)
+	s.syncPortForwards()
 
 	s.Log("SUCCESS", "Loaded %d protected resources (%d web).", len(resources), len(webResources))
 	if len(ipsecResources) > 0 {
@@ -1082,6 +1083,7 @@ func (s *VPNService) RefreshResources() (map[string]any, error) {
 
 	s.syncWebProxyHosts()
 	s.syncSystemPAC(len(webResources) > 0)
+	s.syncPortForwards()
 
 	s.Log("SUCCESS", "Refreshed %d protected resources (%d web).", len(resources), len(webResources))
 	return map[string]any{

@@ -158,3 +158,58 @@ func TestHTTPProxyPostBodyNoPanic(t *testing.T) {
 		t.Fatalf("unexpected response: %q", string(got))
 	}
 }
+
+func TestPortForwardLifecycle(t *testing.T) {
+	// Echo backend
+	backend, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen backend: %v", err)
+	}
+	defer backend.Close()
+	go func() {
+		for {
+			c, err := backend.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				_, _ = io.Copy(conn, conn)
+			}(c)
+		}
+	}()
+	backendPort := backend.Addr().(*net.TCPAddr).Port
+
+	// Pick a free local port for the forwarder
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("probe port: %v", err)
+	}
+	localPort := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+
+	pm := NewProxyManager("127.0.0.1", 1, "sid", nil)
+	defer pm.Stop()
+	statuses := pm.ApplyPortForwards([]PortForwardRule{{
+		ID:         "pf-echo",
+		Name:       "Echo",
+		LocalPort:  localPort,
+		RemoteHost: "127.0.0.1",
+		RemotePort: backendPort,
+		Enabled:    true,
+	}})
+	if len(statuses) != 1 || statuses[0].Status != "Listening" {
+		t.Fatalf("unexpected forward status: %+v", statuses)
+	}
+
+	c, err := net.Dial("tcp", statuses[0].ListenAddr)
+	if err != nil {
+		t.Fatalf("dial forward: %v", err)
+	}
+	_, _ = c.Write([]byte("hello"))
+	buf := make([]byte, 5)
+	if _, err := io.ReadFull(c, buf); err != nil || string(buf) != "hello" {
+		t.Fatalf("echo mismatch: %q err=%v", string(buf), err)
+	}
+	_ = c.Close()
+}

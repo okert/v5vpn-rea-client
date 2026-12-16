@@ -1,5 +1,9 @@
 # 更新日志
 
+## 0.7.5
+
+- 登录后页面顶部新增 **「🔀 端口转发」** 弹窗：支持可视化添加、启用/停用、删除多条本地 TCP 端口转发规则（`127.0.0.1:<本地端口>` → `<内网IP>:<目标端口>`），实时生效且持久化保存到用户数据目录 `port-forwards.json`，方便 Redisson/Lettuce 等忽略 JVM SOCKS 代理的组件直接访问内网服务。
+
 ## 0.7.4
 
 - 修复本地 HTTP 代理（`127.0.0.1:2081`）转发普通 HTTP `POST`/`GET` 请求（如 Nacos 登录）时因 `Hijack` 后读取 `r.Body` 触发 `net/http` panic 导致客户端闪退的问题：非 `CONNECT` 请求改为 `http.Transport.RoundTrip` 转发。

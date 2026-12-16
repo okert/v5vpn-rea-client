@@ -1984,6 +1984,178 @@
     return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
+  // ==================== 本地端口转发配置弹窗 ====================
+  const portForwardsBtn = document.getElementById('port-forwards-btn');
+  const pfModal = document.getElementById('port-forwards-modal');
+  const pfCloseBtn = document.getElementById('pf-close-btn');
+  const pfDoneBtn = document.getElementById('pf-done-btn');
+  const pfErrorEl = document.getElementById('pf-error');
+  const pfTbody = document.getElementById('pf-tbody');
+  const pfNameInput = document.getElementById('pf-name');
+  const pfLocalPortInput = document.getElementById('pf-local-port');
+  const pfRemoteHostInput = document.getElementById('pf-remote-host');
+  const pfRemotePortInput = document.getElementById('pf-remote-port');
+  const pfAddBtn = document.getElementById('pf-add-btn');
+  let portForwardRules = [];
+
+  function showPfError(msg) {
+    if (!pfErrorEl) return;
+    if (!msg) {
+      pfErrorEl.style.display = 'none';
+      pfErrorEl.textContent = '';
+      return;
+    }
+    pfErrorEl.textContent = msg;
+    pfErrorEl.style.display = 'block';
+  }
+
+  function renderPortForwards(list) {
+    portForwardRules = Array.isArray(list) ? list : [];
+    if (!pfTbody) return;
+    if (portForwardRules.length === 0) {
+      pfTbody.innerHTML = '<tr><td colspan="5" class="empty-state">暂无端口转发规则，可在下方添加（如本地 16379 → 192.168.1.51:6379）</td></tr>';
+      return;
+    }
+    pfTbody.innerHTML = '';
+    portForwardRules.forEach((item, idx) => {
+      const tr = document.createElement('tr');
+      let statusBadge = '<span class="status-pill status-disconnected"><span>已停用</span></span>';
+      if (item.status === 'Listening') {
+        statusBadge = '<span class="status-pill status-connected"><span class="status-dot"></span><span>监听中</span></span>';
+      } else if (item.status === 'Error') {
+        statusBadge = `<span class="status-pill status-error" title="${escapeHtml(item.error || '')}"><span>失败</span></span>`;
+      }
+      tr.innerHTML = `
+        <td><strong>${escapeHtml(item.name || '')}</strong></td>
+        <td><code>127.0.0.1:${item.localPort}</code></td>
+        <td><code>${escapeHtml(item.remoteHost)}:${item.remotePort}</code></td>
+        <td>${statusBadge}</td>
+        <td>
+          <button type="button" class="btn btn-secondary btn-sm js-pf-toggle" data-idx="${idx}">${item.enabled ? '停用' : '启用'}</button>
+          <button type="button" class="btn btn-danger btn-sm js-pf-del" data-idx="${idx}">删除</button>
+        </td>
+      `;
+      pfTbody.appendChild(tr);
+    });
+    pfTbody.querySelectorAll('.js-pf-toggle').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = parseInt(btn.dataset.idx, 10);
+        const next = portForwardRules.map((r, i) => ({
+          id: r.id,
+          name: r.name,
+          localPort: r.localPort,
+          remoteHost: r.remoteHost,
+          remotePort: r.remotePort,
+          enabled: i === idx ? !r.enabled : r.enabled,
+        }));
+        savePortForwards(next);
+      });
+    });
+    pfTbody.querySelectorAll('.js-pf-del').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const idx = parseInt(btn.dataset.idx, 10);
+        const next = portForwardRules.filter((_, i) => i !== idx).map(r => ({
+          id: r.id,
+          name: r.name,
+          localPort: r.localPort,
+          remoteHost: r.remoteHost,
+          remotePort: r.remotePort,
+          enabled: r.enabled,
+        }));
+        savePortForwards(next);
+      });
+    });
+  }
+
+  async function loadPortForwards() {
+    showPfError('');
+    try {
+      const resp = await fetch('/api/port-forwards');
+      const data = await resp.json();
+      renderPortForwards(data);
+    } catch (err) {
+      showPfError('读取端口转发配置失败: ' + err.message);
+    }
+  }
+
+  async function savePortForwards(rules) {
+    showPfError('');
+    try {
+      const resp = await fetch('/api/port-forwards', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ rules }),
+      });
+      const data = await resp.json();
+      if (!resp.ok || data.error) {
+        showPfError(data.error || '保存失败');
+        return false;
+      }
+      renderPortForwards(data.rules || []);
+      return true;
+    } catch (err) {
+      showPfError('保存端口转发配置失败: ' + err.message);
+      return false;
+    }
+  }
+
+  function closePortForwardsModal() {
+    if (pfModal) pfModal.style.display = 'none';
+  }
+
+  portForwardsBtn?.addEventListener('click', () => {
+    if (pfModal) {
+      pfModal.style.display = 'flex';
+      loadPortForwards();
+    }
+  });
+  pfCloseBtn?.addEventListener('click', closePortForwardsModal);
+  pfDoneBtn?.addEventListener('click', closePortForwardsModal);
+  pfModal?.addEventListener('click', (e) => {
+    if (e.target === pfModal) closePortForwardsModal();
+  });
+  pfAddBtn?.addEventListener('click', async () => {
+    const name = (pfNameInput?.value || '').trim();
+    const localPort = parseInt(pfLocalPortInput?.value || '', 10);
+    const remoteHost = (pfRemoteHostInput?.value || '').trim();
+    const remotePort = parseInt(pfRemotePortInput?.value || '', 10);
+    if (!localPort || localPort < 1 || localPort > 65535) {
+      showPfError('请填写有效的本地端口 (1-65535)');
+      return;
+    }
+    if (!remoteHost) {
+      showPfError('请填写目标内网 IP 或主机名');
+      return;
+    }
+    if (!remotePort || remotePort < 1 || remotePort > 65535) {
+      showPfError('请填写有效的目标端口 (1-65535)');
+      return;
+    }
+    const next = portForwardRules.map(r => ({
+      id: r.id,
+      name: r.name,
+      localPort: r.localPort,
+      remoteHost: r.remoteHost,
+      remotePort: r.remotePort,
+      enabled: r.enabled,
+    }));
+    next.push({
+      id: 'pf-' + Date.now(),
+      name: name || `${remoteHost}:${remotePort}`,
+      localPort,
+      remoteHost,
+      remotePort,
+      enabled: true,
+    });
+    const ok = await savePortForwards(next);
+    if (ok) {
+      if (pfNameInput) pfNameInput.value = '';
+      if (pfLocalPortInput) pfLocalPortInput.value = '';
+      if (pfRemoteHostInput) pfRemoteHostInput.value = '';
+      if (pfRemotePortInput) pfRemotePortInput.value = '';
+    }
+  });
+
   // Boot
   loadAppConfig().then(() => {
     logPollTimer = setInterval(pollLogs, 1500);

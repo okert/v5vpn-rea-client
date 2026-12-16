@@ -18,6 +18,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/hygkui/v5vpn-rea-client/internal/certstore"
 	"github.com/hygkui/v5vpn-rea-client/internal/config"
+	"github.com/hygkui/v5vpn-rea-client/internal/proxy"
 	"github.com/hygkui/v5vpn-rea-client/internal/service"
 )
 
@@ -36,7 +37,7 @@ const AppName = "v5vpn-rea"
 // TestAppVersionMatchesMygoJSON test fails the build if they drift.
 // NOTE: "2.0" is the gateway protocol version (/vpn/version.xml), not the
 // app version — do not "fix" this back to v2.0.0.
-var AppVersion = "v0.7.4"
+var AppVersion = "v0.7.5"
 
 var mainWindow *mygo.Window
 
@@ -654,6 +655,38 @@ func newAPIRouter(uiFS fs.FS, vpnService *service.VPNService, atrustSvc *service
 			st["appVersion"] = AppVersion
 		}
 		_ = json.NewEncoder(w).Encode(st)
+	})
+
+	// 本地端口转发配置：将 127.0.0.1:<localPort> 经 VPN 隧道转发到内网目标。
+	mux.HandleFunc("/api/port-forwards", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.Method {
+		case http.MethodGet:
+			_ = json.NewEncoder(w).Encode(vpnService.GetPortForwards())
+		case http.MethodPost:
+			if ct := r.Header.Get("Content-Type"); ct != "application/json" {
+				w.WriteHeader(http.StatusUnsupportedMediaType)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": "Content-Type must be application/json"})
+				return
+			}
+			var req struct {
+				Rules []proxy.PortForwardRule `json:"rules"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+				return
+			}
+			statuses, err := vpnService.SavePortForwards(req.Rules)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "rules": statuses})
+		default:
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		}
 	})
 
 	// 网页代理设置：PAC 开关 + 额外代理地址（持久化到用户数据目录）。

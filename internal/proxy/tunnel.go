@@ -31,6 +31,7 @@ type ProxyManager struct {
 	GatewayPort int
 	SessionID   string
 	Listeners   map[string]net.Listener
+	forwards    map[string]*activeForward
 	Resources   []protocol.VPNResource
 	Rules       []routeRule
 	NCRules     []routeRule
@@ -661,4 +662,10 @@ func (pm *ProxyManager) Stop() {
 		_ = ln.Close()
 	}
 	pm.Listeners = make(map[string]net.Listener)
+	for _, af := range pm.forwards {
+		if af.ln != nil {
+			_ = af.ln.Close()
+		}
+	}
+	pm.forwards = make(map[string]*activeForward)
 }
