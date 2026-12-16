@@ -1,5 +1,13 @@
 # 更新日志
 
+## 0.7.2
+
+新增 **macOS 纯 Go 用户态 IPsec（NC 资源）数据面**，零特权、零虚拟网卡、不改动系统路由/DNS/代理即可通过本地代理直连 NC 内网网段：
+
+- 纯 Go 实现 IKEv1 主模式（Main Mode）+ 快速模式（Quick Mode）+ NAT-T（UDP 封装 ESP）+ DPD 保活，动态解析网关下发的 `<ISAKMP-SA>` 与 `<IPSEC-SA>` 算法提案（支持 AES-128/192/256-CBC + SHA1/SHA256 + MODP 1024/1536/2048）。
+- 底层接入 gVisor 用户态 TCP/IP 协议栈（`netstack`），将网关下发的 NC 受保护网段直接挂载到本地统一 `SOCKS5 (127.0.0.1:2080)` 与 `HTTP (127.0.0.1:2081)` 代理。
+- 无需 `sudo`、无需创建 `utun` 网卡、不修改 macOS 系统路由表或系统代理，可与 Karing 等工具完全无冲突并行。
+
 ## 0.7.1
 
 合并上游 `hygkui/v5vpn-rea-client` 至 `v0.7.0+`（含浅色主题、新图标、多因素认证、aTrust/UniVPN 协议支持、验证码修复与 `cookieFixTransport`），同时保留本 fork 的 macOS 与本地代理特性：

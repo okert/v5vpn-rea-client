@@ -23,6 +23,15 @@ import (
 // supports.
 const ikePort = 1194
 
+// Proposal holds an IKE Phase 1 or ESP Phase 2 cipher suite parsed from the
+// portal XML. Empty fields fall back to the historical gateway defaults.
+type Proposal struct {
+	Enc      string `json:"enc,omitempty"`      // e.g. "aes128", "aes192", "aes256"
+	Hash     string `json:"hash,omitempty"`     // e.g. "sha1", "sha256"
+	DH       string `json:"dh,omitempty"`       // e.g. "g2", "g5", "g14"
+	Lifetime int    `json:"lifetime,omitempty"` // seconds
+}
+
 // Config is the runtime profile for one NC session. Every login returns new
 // values (session id, virtual IP, PSK), so it is built per session.
 type Config struct {
@@ -33,6 +42,8 @@ type Config struct {
 	PSK         string   // gateway pre-shared key
 	VirtualIP   string   // internal address assigned to this session
 	Routes      []string // CIDR subnets protected by the tunnel
+	IKEProposal Proposal `json:"ikeProposal,omitempty"`
+	ESPProposal Proposal `json:"espProposal,omitempty"`
 }
 
 // FromNC builds the runtime config from the portal's first NC resource.
@@ -51,11 +62,13 @@ func FromNC(list []protocol.NCResource) (*Config, error) {
 		return nil, fmt.Errorf("暂不支持该 NC 协商方式（需要 IKEv1 Main Mode / key_id）")
 	}
 	cfg := &Config{
-		Server:     strings.TrimSpace(nc.IKE.Server.IP),
-		ServerPort: nc.IKE.Server.Port,
-		ClientID:   strings.TrimSpace(nc.IKE.Client.ID),
-		PSK:        nc.IKE.PSK.Key,
-		VirtualIP:  strings.TrimSpace(nc.PrivateIP.IP),
+		Server:      strings.TrimSpace(nc.IKE.Server.IP),
+		ServerPort:  nc.IKE.Server.Port,
+		ClientID:    strings.TrimSpace(nc.IKE.Client.ID),
+		PSK:         nc.IKE.PSK.Key,
+		VirtualIP:   strings.TrimSpace(nc.PrivateIP.IP),
+		IKEProposal: firstProposal(nc.IKE.ISAKMPSA.Transforms, Proposal{Enc: "aes192", Hash: "sha1", DH: "g2", Lifetime: 28800}),
+		ESPProposal: firstProposal(nc.IKE.IPsecSA.Transforms, Proposal{Enc: "aes192", Hash: "sha1", Lifetime: 3600}),
 	}
 	if cfg.ServerPort == 0 {
 		cfg.ServerPort = 500
@@ -97,6 +110,27 @@ func FromNC(list []protocol.NCResource) (*Config, error) {
 		return nil, fmt.Errorf("IPsec 配置没有可路由的子网")
 	}
 	return cfg, nil
+}
+
+func firstProposal(list []protocol.IKETransform, fallback Proposal) Proposal {
+	if len(list) == 0 {
+		return fallback
+	}
+	t := list[0]
+	p := fallback
+	if v := strings.ToLower(strings.TrimSpace(t.Enc)); v != "" {
+		p.Enc = v
+	}
+	if v := strings.ToLower(strings.TrimSpace(t.Hash)); v != "" {
+		p.Hash = v
+	}
+	if v := strings.ToLower(strings.TrimSpace(t.DH)); v != "" {
+		p.DH = v
+	}
+	if t.Lifetime > 0 {
+		p.Lifetime = t.Lifetime
+	}
+	return p
 }
 
 // RenderSwanctl returns the swanctl.conf body for strongSwan. IKEv1 main mode

@@ -10,6 +10,16 @@
 - 不用 `###` 小标题、表格、代码块、链接；
 - 详细内容留给 `CHANGELOG.md`，结尾可提示「详细说明见 GitHub Release 页面」。
 
+## 0.7.2
+
+新增 macOS 纯 Go 用户态 IPsec（NC 资源）数据面，不改系统路由即可通过本地代理访问 NC 内网。
+
+- 纯 Go 实现 IKEv1 主模式 / 快速模式 / NAT-T / ESP 与 DPD 保活
+- 自动解析网关下发的 ISAKMP-SA 与 IPSEC-SA 算法提案（支持 AES-128/192/256）
+- 接入 gVisor 用户态协议栈并挂到本地 SOCKS5 (2080) / HTTP (2081) 代理
+- 零 root 权限、不建虚拟网卡、不改动系统路由与代理，不与 Karing 冲突
+- 详细说明见 GitHub Release 页面
+
 ## 0.7.1
 
 同步上游 v0.7.0+ 全部更新（浅色主题、新图标、MFA、aTrust/UniVPN），并保留 macOS 本地代理与直连优化。

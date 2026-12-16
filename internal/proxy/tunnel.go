@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"bufio"
+	"context"
 	"crypto/tls"
 	"encoding/binary"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/hygkui/v5vpn-rea-client/internal/protocol"
 )
@@ -31,6 +33,7 @@ type ProxyManager struct {
 	Listeners   map[string]net.Listener
 	Resources   []protocol.VPNResource
 	Rules       []routeRule
+	NCRules     []routeRule
 	SOCKSAddr   string
 	HTTPAddr    string
 	Logger      func(level string, format string, args ...any)
@@ -50,6 +53,7 @@ type routeRule struct {
 	start uint32
 	end   uint32
 	ports [][2]int
+	dial  func(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
 // NewProxyManager creates a new proxy manager.
@@ -258,11 +262,49 @@ func portAllowed(port int, ranges [][2]int) bool {
 	return false
 }
 
+// SetNCRoutes registers IPsec/NC CIDR subnets to be dialed via dial through
+// the local SOCKS5 and HTTP proxies (all TCP ports 1-65535).
+func (pm *ProxyManager) SetNCRoutes(routes []string, dial func(ctx context.Context, network, addr string) (net.Conn, error)) int {
+	var ncRules []routeRule
+	if dial != nil {
+		allPorts := [][2]int{{1, 65535}}
+		for _, r := range routes {
+			start, end, ok := parseIPv4Range(r)
+			if !ok {
+				continue
+			}
+			ncRules = append(ncRules, routeRule{
+				name:  "ipsec-nc",
+				start: start,
+				end:   end,
+				ports: allPorts,
+				dial:  dial,
+			})
+		}
+	}
+	pm.mu.Lock()
+	pm.NCRules = ncRules
+	pm.mu.Unlock()
+	return len(ncRules)
+}
+
+// ClearNCRoutes removes all IPsec/NC proxy routes.
+func (pm *ProxyManager) ClearNCRoutes() {
+	pm.mu.Lock()
+	pm.NCRules = nil
+	pm.mu.Unlock()
+}
+
 // lookup returns the gateway MapID and the IPv4 to CONNECT for an authorized target.
 func (pm *ProxyManager) lookup(host string, port int) (string, string, bool) {
+	ip, mapID, _, ok := pm.lookupRoute(host, port)
+	return ip, mapID, ok
+}
+
+func (pm *ProxyManager) lookupRoute(host string, port int) (string, string, func(context.Context, string, string) (net.Conn, error), bool) {
 	host = strings.TrimSpace(host)
 	if host == "" || port <= 0 || port > 65535 {
-		return "", "", false
+		return "", "", nil, false
 	}
 	candidates := []net.IP{}
 	if ip := net.ParseIP(host); ip != nil {
@@ -272,7 +314,7 @@ func (pm *ProxyManager) lookup(host string, port int) (string, string, bool) {
 	} else {
 		ips, err := net.LookupIP(host)
 		if err != nil {
-			return "", "", false
+			return "", "", nil, false
 		}
 		for _, ip := range ips {
 			if ip4 := ip.To4(); ip4 != nil {
@@ -282,7 +324,9 @@ func (pm *ProxyManager) lookup(host string, port int) (string, string, bool) {
 	}
 
 	pm.mu.Lock()
-	rules := pm.Rules
+	rules := make([]routeRule, 0, len(pm.Rules)+len(pm.NCRules))
+	rules = append(rules, pm.Rules...)
+	rules = append(rules, pm.NCRules...)
 	pm.mu.Unlock()
 
 	var best *routeRule
@@ -304,9 +348,9 @@ func (pm *ProxyManager) lookup(host string, port int) (string, string, bool) {
 		}
 	}
 	if best == nil {
-		return "", "", false
+		return "", "", nil, false
 	}
-	return bestIP.String(), best.mapID, true
+	return bestIP.String(), best.mapID, best.dial, true
 }
 
 func (pm *ProxyManager) acceptSOCKS(ln net.Listener) {
@@ -384,13 +428,21 @@ func (pm *ProxyManager) serveSOCKS(conn net.Conn) {
 	}
 	port := int(binary.BigEndian.Uint16(buf[:2]))
 
-	ip, mapID, ok := pm.lookup(host, port)
+	ip, mapID, dialFn, ok := pm.lookupRoute(host, port)
 	if !ok {
 		pm.Logger("WARN", "SOCKS rejected %s:%d (not in authorized resources)", host, port)
 		_, _ = conn.Write([]byte{5, 2, 0, 1, 0, 0, 0, 0, 0, 0})
 		return
 	}
-	remote, err := pm.dialTunnel(ip, port, mapID)
+	var remote net.Conn
+	var err error
+	if dialFn != nil {
+		dctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		remote, err = dialFn(dctx, "tcp", net.JoinHostPort(ip, strconv.Itoa(port)))
+		cancel()
+	} else {
+		remote, err = pm.dialTunnel(ip, port, mapID)
+	}
 	if err != nil {
 		pm.Logger("ERROR", "SOCKS tunnel %s:%d failed: %v", ip, port, err)
 		_, _ = conn.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
@@ -415,13 +467,20 @@ func (pm *ProxyManager) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	port, _ := strconv.Atoi(portStr)
-	ip, mapID, ok := pm.lookup(host, port)
+	ip, mapID, dialFn, ok := pm.lookupRoute(host, port)
 	if !ok {
 		pm.Logger("WARN", "HTTP proxy rejected %s:%d (not in authorized resources)", host, port)
 		http.Error(w, "destination is not an authorized VPN resource", http.StatusForbidden)
 		return
 	}
-	remote, err := pm.dialTunnel(ip, port, mapID)
+	var remote net.Conn
+	if dialFn != nil {
+		dctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		remote, err = dialFn(dctx, "tcp", net.JoinHostPort(ip, strconv.Itoa(port)))
+		cancel()
+	} else {
+		remote, err = pm.dialTunnel(ip, port, mapID)
+	}
 	if err != nil {
 		pm.Logger("ERROR", "HTTP tunnel %s:%d failed: %v", ip, port, err)
 		http.Error(w, "vpn tunnel failed", http.StatusBadGateway)

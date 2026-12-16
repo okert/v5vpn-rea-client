@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"net"
 	"testing"
 
@@ -61,5 +62,33 @@ func TestCompileWidePortResource(t *testing.T) {
 	}})
 	if len(rules) != 1 || rules[0].mapID != "abc" || rules[0].ports[0] != [2]int{1, 65535} {
 		t.Fatalf("%#v", rules)
+	}
+}
+
+func TestSetNCRoutesAndLookup(t *testing.T) {
+	pm := NewProxyManager("127.0.0.1", 1, "sid", nil)
+	called := false
+	dial := func(context.Context, string, string) (net.Conn, error) {
+		called = true
+		return nil, nil
+	}
+	n := pm.SetNCRoutes([]string{"192.168.0.0/23", "192.168.0.127/32"}, dial)
+	if n != 2 {
+		t.Fatalf("SetNCRoutes = %d, want 2", n)
+	}
+	ip, _, fn, ok := pm.lookupRoute("192.168.1.236", 22)
+	if !ok || ip != "192.168.1.236" || fn == nil {
+		t.Fatalf("NC route lookup failed: ip=%q fn=%v ok=%v", ip, fn != nil, ok)
+	}
+	_, _ = fn(context.Background(), "tcp", "192.168.1.236:22")
+	if !called {
+		t.Fatal("expected custom NC dialer to be returned")
+	}
+	if _, _, _, ok := pm.lookupRoute("8.8.8.8", 443); ok {
+		t.Fatal("non-NC address should be rejected")
+	}
+	pm.ClearNCRoutes()
+	if _, _, _, ok := pm.lookupRoute("192.168.1.236", 22); ok {
+		t.Fatal("NC route should be cleared")
 	}
 }

@@ -233,8 +233,8 @@ func DefaultUserDataDir() string {
 // developer workflow and tests still work out of the box.
 func configCandidates() []string {
 	candidates := []string{}
-	if dir := DefaultUserDataDir(); dir != "" {
-		candidates = append(candidates, filepath.Join(dir, SettingXMLFilename))
+	if userDataDir != "" {
+		candidates = append(candidates, filepath.Join(userDataDir, SettingXMLFilename))
 	}
 	candidates = append(candidates, SettingXMLFilename)
 	if exePath, err := os.Executable(); err == nil {
@@ -258,15 +258,11 @@ func (cfg *AppConfig) saveToConfiguredPath(targetPath string) error {
 	if targetPath == "" && cfg.SourcePath != "" {
 		targetPath = cfg.SourcePath
 	}
-	if targetPath == "" {
-		dir := DefaultUserDataDir()
-		if dir == "" {
-			return fmt.Errorf("no user data directory")
+	if targetPath == "" && userDataDir != "" {
+		if err := os.MkdirAll(userDataDir, 0o700); err != nil {
+			return fmt.Errorf("cannot create user data dir %s: %w", userDataDir, err)
 		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			return fmt.Errorf("cannot create user data dir %s: %w", dir, err)
-		}
-		targetPath = filepath.Join(dir, SettingXMLFilename)
+		targetPath = filepath.Join(userDataDir, SettingXMLFilename)
 	}
 	return cfg.saveToPath(targetPath)
 }

@@ -95,7 +95,22 @@ type IKEParams struct {
 	Exchange IKEExchange `xml:"Exchange" json:"exchange"`
 	// PSK is the pre-shared key from the portal response. It is deliberately
 	// never serialized: nothing outside the (future) IPsec engine needs it.
-	PSK IKEPSK `xml:"PSK" json:"-"`
+	PSK      IKEPSK `xml:"PSK" json:"-"`
+	ISAKMPSA IKESA  `xml:"ISAKMP-SA" json:"isakmpSa,omitempty"`
+	IPsecSA  IKESA  `xml:"IPSEC-SA" json:"ipsecSa,omitempty"`
+}
+
+type IKESA struct {
+	Transforms []IKETransform `xml:"PROPOSAL>TRANSFORMS>TRANSFORM" json:"transforms,omitempty"`
+}
+
+type IKETransform struct {
+	Lifetime int    `xml:"life-time,attr" json:"lifetime,omitempty"`
+	Enc      string `xml:"enc,attr" json:"enc,omitempty"`
+	Hash     string `xml:"hash,attr" json:"hash,omitempty"`
+	DH       string `xml:"dh,attr" json:"dh,omitempty"`
+	PFS      string `xml:"pfs,attr" json:"pfs,omitempty"`
+	Auth     string `xml:"auth,attr" json:"auth,omitempty"`
 }
 
 type IKEExchange struct {

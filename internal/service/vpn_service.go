@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
 	"os/exec"
 	"path/filepath"
 	"runtime"
@@ -127,9 +128,6 @@ type VPNService struct {
 
 // NewVPNService initializes the VPN service with loaded settings
 func NewVPNService(onLog func(string)) *VPNService {
-	if config.UserDataDir() == "" {
-		config.SetUserDataDir(config.DefaultUserDataDir())
-	}
 	// 上次进程被强杀时来不及还原系统代理，这里先收拾干净。
 	recoverSystemProxy()
 	cfg, err := config.LoadSettingXML("")
@@ -910,12 +908,23 @@ func (s *VPNService) startIPsecForClient(owner *protocol.Client, ncs []protocol.
 		s.Log("WARN", "%s", warning)
 	}
 	s.mu.Lock()
+	var pm *proxy.ProxyManager
 	if s.ipsecGeneration == epoch {
 		s.ipsecGateway = result.Gateway
+		pm = s.ProxyMgr
 	}
 	s.mu.Unlock()
 	if !set("up", "") {
 		return
+	}
+	if pm != nil {
+		if dialer, ok := mgr.(interface {
+			DialContext(context.Context, string, string) (net.Conn, error)
+		}); ok {
+			n := pm.SetNCRoutes(cfg.Routes, dialer.DialContext)
+			s.Log("SUCCESS", "IPsec 用户态隧道已接入本地代理 (SOCKS5 %s / HTTP %s，放行 %d 条 NC 路由)",
+				pm.SOCKSAddr, pm.HTTPAddr, n)
+		}
 	}
 	failed = false
 	s.Log("SUCCESS", "IPsec 隧道已建立")
@@ -981,13 +990,16 @@ func (s *VPNService) stopIPsec() {
 		s.ipsecCancel()
 		s.ipsecCancel = nil
 	}
-	mgr, cfg := s.ipsecMgr, s.ipsecCfg
+	mgr, cfg, pm := s.ipsecMgr, s.ipsecCfg, s.ProxyMgr
 	s.ipsecMgr = nil
 	s.ipsecCfg = nil
 	s.ipsecGateway = ""
 	s.ipsecState = ""
 	s.ipsecError = ""
 	s.mu.Unlock()
+	if pm != nil {
+		pm.ClearNCRoutes()
+	}
 	if mgr == nil || cfg == nil {
 		return
 	}
