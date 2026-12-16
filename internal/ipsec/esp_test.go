@@ -3,6 +3,7 @@ package ipsec
 import (
 	"bytes"
 	"testing"
+	"time"
 )
 
 func TestESPRoundTripAES128SHA1(t *testing.T) {
@@ -31,5 +32,20 @@ func TestESPRoundTripAES128SHA1(t *testing.T) {
 	pkt[len(pkt)-1] ^= 0x01
 	if _, err := sa.decrypt(pkt); err == nil {
 		t.Fatal("expected error for tampered ICV")
+	}
+}
+
+func TestComputeRekeyInterval(t *testing.T) {
+	if got := computeRekeyInterval(28800, 3600); got != 2880*time.Second {
+		t.Fatalf("computeRekeyInterval(28800, 3600) = %v, want 48m", got)
+	}
+	if got := computeRekeyInterval(600, 3600); got != 480*time.Second {
+		t.Fatalf("computeRekeyInterval(600, 3600) = %v, want 8m", got)
+	}
+	if got := computeRekeyInterval(0, 0); got != 2880*time.Second {
+		t.Fatalf("computeRekeyInterval(0, 0) = %v, want 48m", got)
+	}
+	if got := computeRekeyInterval(30, 30); got != 60*time.Second {
+		t.Fatalf("computeRekeyInterval(30, 30) = %v, want 1m floor", got)
 	}
 }

@@ -26,17 +26,30 @@ const (
 	userspaceNICID = 1
 	// Leave headroom for outer IPv4(20) + UDP(8) + ESP(8+16+16+12=52) = 80 bytes.
 	userspaceMTU = 1380
+
+	// Minimum cooldown between reactive re-establish attempts (e.g. on dial timeout).
+	rekeyMinCooldown = 15 * time.Second
 )
 
 // UserspaceTunnel runs a pure-Go IKEv1 + ESP tunnel terminated directly into
 // an in-process gVisor TCP/IP stack. It requires zero privileges, creates no
 // TUN/utun interface, and leaves system routes, DNS, and proxies untouched.
 type UserspaceTunnel struct {
-	cfg     Config
-	ike     *ikeSession
-	inSA    *espSA
-	outSA   *espSA
-	conn    *net.UDPConn
+	cfg        Config
+	remoteAddr *net.UDPAddr
+
+	saMu  sync.RWMutex
+	ike   *ikeSession
+	inSA  *espSA
+	outSA *espSA
+	conn  *net.UDPConn
+
+	rekeyMu           sync.Mutex
+	rekeyInterval     time.Duration
+	lastHandshakeWall time.Time
+	lastRekeyAttempt  time.Time
+	rekeyCh           chan string
+
 	ep      *channel.Endpoint
 	stack   *stack.Stack
 	log     func(level, format string, args ...any)
@@ -48,6 +61,23 @@ type UserspaceTunnel struct {
 
 	txPackets atomic.Uint64
 	rxPackets atomic.Uint64
+}
+
+func computeRekeyInterval(ikeLife, espLife int) time.Duration {
+	life := espLife
+	if ikeLife > 0 && (life <= 0 || ikeLife < life) {
+		life = ikeLife
+	}
+	if life <= 0 {
+		life = 3600
+	}
+	// Rekey at 80% of SA lifetime so we refresh well before gateway expiry
+	// (e.g. 48 minutes for a 3600s ESP SA).
+	d := time.Duration(life*4/5) * time.Second
+	if d < 60*time.Second {
+		d = 60 * time.Second
+	}
+	return d
 }
 
 // StartUserspace establishes the IKEv1/ESP tunnel and attaches a userspace
@@ -125,17 +155,22 @@ func StartUserspace(ctx context.Context, cfg Config, logger func(string, string,
 	})
 
 	runCtx, cancel := context.WithCancel(context.Background())
+	nowWall := time.Now().Round(0)
 	t := &UserspaceTunnel{
-		cfg:    cfg,
-		ike:    ike,
-		inSA:   inSA,
-		outSA:  outSA,
-		conn:   conn,
-		ep:     ep,
-		stack:  s,
-		log:    logger,
-		ctx:    runCtx,
-		cancel: cancel,
+		cfg:               cfg,
+		remoteAddr:        remoteAddr,
+		ike:               ike,
+		inSA:              inSA,
+		outSA:             outSA,
+		conn:              conn,
+		rekeyInterval:     computeRekeyInterval(ike.ike.lifetime, ike.esp.lifetime),
+		lastHandshakeWall: nowWall,
+		rekeyCh:           make(chan string, 1),
+		ep:                ep,
+		stack:             s,
+		log:               logger,
+		ctx:               runCtx,
+		cancel:            cancel,
 	}
 
 	t.wg.Add(3)
@@ -143,6 +178,92 @@ func StartUserspace(ctx context.Context, cfg Config, logger func(string, string,
 	go t.rxLoop()
 	go t.keepaliveLoop()
 	return t, nil
+}
+
+func (t *UserspaceTunnel) currentTx() (*net.UDPConn, *espSA) {
+	t.saMu.RLock()
+	defer t.saMu.RUnlock()
+	return t.conn, t.outSA
+}
+
+func (t *UserspaceTunnel) currentRx() (*net.UDPConn, *ikeSession, *espSA) {
+	t.saMu.RLock()
+	defer t.saMu.RUnlock()
+	return t.conn, t.ike, t.inSA
+}
+
+func (t *UserspaceTunnel) currentConn() *net.UDPConn {
+	t.saMu.RLock()
+	defer t.saMu.RUnlock()
+	return t.conn
+}
+
+func (t *UserspaceTunnel) triggerRekey(reason string) {
+	select {
+	case t.rekeyCh <- reason:
+	default:
+	}
+}
+
+// reestablish performs a make-before-break IKEv1 Main Mode + Quick Mode
+// handshake on a fresh UDP socket and atomically swaps the active ESP SAs
+// without disturbing the gVisor TCP/IP stack.
+func (t *UserspaceTunnel) reestablish(reason string) {
+	t.rekeyMu.Lock()
+	defer t.rekeyMu.Unlock()
+
+	if t.ctx.Err() != nil {
+		return
+	}
+	if !t.lastRekeyAttempt.IsZero() && time.Since(t.lastRekeyAttempt) < rekeyMinCooldown {
+		return
+	}
+	t.lastRekeyAttempt = time.Now()
+
+	t.log("INFO", "IPsec 隧道触发自动重协商 (%s)...", reason)
+	newConn, err := net.DialUDP("udp4", nil, t.remoteAddr)
+	if err != nil {
+		t.log("WARN", "IPsec 自动重协商拨号失败: %v", err)
+		return
+	}
+	newIKE := &ikeSession{
+		cfg:     t.cfg,
+		ike:     resolveIKESuite(t.cfg.IKEProposal),
+		esp:     resolveESPSuite(t.cfg.ESPProposal),
+		conn:    newConn,
+		useNATT: true,
+		log:     t.log,
+	}
+	hsCtx, hsCancel := context.WithTimeout(t.ctx, 20*time.Second)
+	newInSA, newOutSA, err := newIKE.handshake(hsCtx)
+	hsCancel()
+	if err != nil {
+		_ = newConn.Close()
+		if t.ctx.Err() == nil {
+			t.log("WARN", "IPsec 自动重协商握手失败: %v", err)
+		}
+		return
+	}
+	_ = newConn.SetReadDeadline(time.Time{})
+
+	t.saMu.Lock()
+	if t.ctx.Err() != nil {
+		t.saMu.Unlock()
+		_ = newConn.Close()
+		return
+	}
+	oldConn := t.conn
+	t.conn = newConn
+	t.ike = newIKE
+	t.inSA = newInSA
+	t.outSA = newOutSA
+	t.lastHandshakeWall = time.Now().Round(0)
+	t.saMu.Unlock()
+
+	if oldConn != nil {
+		_ = oldConn.Close()
+	}
+	t.log("SUCCESS", "IPsec 隧道自动重协商成功 (%s)", reason)
 }
 
 // DialContext opens a TCP connection through the userspace IPsec tunnel.
@@ -170,7 +291,11 @@ func (t *UserspaceTunnel) DialContext(ctx context.Context, network, addr string)
 		Addr: tcpip.AddrFrom4(ip.As4()),
 		Port: uint16(port),
 	}
-	return gonet.DialContextTCP(ctx, t.stack, full, ipv4.ProtocolNumber)
+	conn, err := gonet.DialContextTCP(ctx, t.stack, full, ipv4.ProtocolNumber)
+	if err != nil && ctx.Err() == context.DeadlineExceeded {
+		t.triggerRekey("连接超时自动恢复")
+	}
+	return conn, err
 }
 
 func (t *UserspaceTunnel) txLoop() {
@@ -182,13 +307,14 @@ func (t *UserspaceTunnel) txLoop() {
 		}
 		v := pkt.ToView()
 		raw := v.AsSlice()
-		espPkt, err := t.outSA.encrypt(raw)
+		conn, outSA := t.currentTx()
+		espPkt, err := outSA.encrypt(raw)
 		v.Release()
 		pkt.DecRef()
 		if err != nil {
 			continue
 		}
-		if _, err := t.conn.Write(espPkt); err == nil {
+		if _, err := conn.Write(espPkt); err == nil {
 			t.txPackets.Add(1)
 		}
 	}
@@ -198,10 +324,16 @@ func (t *UserspaceTunnel) rxLoop() {
 	defer t.wg.Done()
 	buf := make([]byte, 4096)
 	for {
-		n, err := t.conn.Read(buf)
+		conn, ike, inSA := t.currentRx()
+		n, err := conn.Read(buf)
 		if err != nil {
 			if t.ctx.Err() != nil {
 				return
+			}
+			// If conn was replaced during reestablish, loop immediately to pick up
+			// the new socket; otherwise back off briefly to avoid a busy loop.
+			if t.currentConn() == conn {
+				time.Sleep(50 * time.Millisecond)
 			}
 			continue
 		}
@@ -209,10 +341,12 @@ func (t *UserspaceTunnel) rxLoop() {
 			continue // RFC 3948 NAT-T keepalive
 		}
 		if n >= 32 && buf[0] == 0 && buf[1] == 0 && buf[2] == 0 && buf[3] == 0 {
-			t.ike.handleInformational(append([]byte(nil), buf[4:n]...))
+			if ike.handleInformational(append([]byte(nil), buf[4:n]...)) {
+				t.triggerRekey("收到网关 SA 删除通知")
+			}
 			continue
 		}
-		inner, err := t.inSA.decrypt(buf[:n])
+		inner, err := inSA.decrypt(buf[:n])
 		if err != nil {
 			continue
 		}
@@ -233,8 +367,18 @@ func (t *UserspaceTunnel) keepaliveLoop() {
 		select {
 		case <-t.ctx.Done():
 			return
+		case reason := <-t.rekeyCh:
+			t.reestablish(reason)
 		case <-ticker.C:
-			_, _ = t.conn.Write([]byte{0xff})
+			if conn := t.currentConn(); conn != nil {
+				_, _ = conn.Write([]byte{0xff})
+			}
+			t.saMu.RLock()
+			elapsed := time.Now().Round(0).Sub(t.lastHandshakeWall)
+			t.saMu.RUnlock()
+			if elapsed >= t.rekeyInterval {
+				t.reestablish("SA 即将到期自动续期")
+			}
 		}
 	}
 }
@@ -255,7 +399,9 @@ func (t *UserspaceTunnel) Close() error {
 	t.closeMu.Unlock()
 
 	t.cancel()
-	_ = t.conn.Close()
+	if conn := t.currentConn(); conn != nil {
+		_ = conn.Close()
+	}
 	t.ep.Close()
 	t.stack.Close()
 	t.wg.Wait()

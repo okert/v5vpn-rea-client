@@ -844,22 +844,28 @@ func extractESPSPI(saBody []byte) (uint32, error) {
 	return binary.BigEndian.Uint32(saBody[16:20]), nil
 }
 
-// handleInformational responds to DPD R-U-THERE requests from the gateway.
-func (s *ikeSession) handleInformational(pkt []byte) {
+// handleInformational responds to DPD R-U-THERE requests from the gateway and
+// reports whether the gateway sent a Delete notification (indicating the SA
+// was torn down and must be re-established).
+func (s *ikeSession) handleInformational(pkt []byte) (deleted bool) {
 	if len(pkt) < 28 || pkt[18] != exchInformational || pkt[19]&flagEncryption == 0 {
-		return
+		return false
 	}
 	msgID := binary.BigEndian.Uint32(pkt[20:24])
 	iv := s.phase2IV(msgID)
 	plain, _, err := s.decryptCBC(iv, pkt[28:])
 	if err != nil {
-		return
+		return false
 	}
 	payloads, err := parsePayloads(pkt[16], plain)
 	if err != nil {
-		return
+		return false
 	}
 	for _, p := range payloads {
+		if p.typ == payloadDelete {
+			deleted = true
+			continue
+		}
 		if p.typ != payloadNotify || len(p.body) < 8 {
 			continue
 		}
@@ -871,6 +877,7 @@ func (s *ikeSession) handleInformational(pkt []byte) {
 			s.sendDPDAck(seqData)
 		}
 	}
+	return deleted
 }
 
 func (s *ikeSession) sendDPDAck(seqData []byte) {
