@@ -4,10 +4,11 @@
 
 ## 相对原仓库的修改
 
-- **macOS 纯 Go 用户态 IPsec（NC 资源）数据面**：当网关只下发 IPsec 全路由（`<NC_RESOURCE>`）而没有 TCP/UDP 应用资源时，客户端直接以纯 Go 实现 IKEv1 主模式 + 快速模式 + NAT-T（UDP 封装 ESP）+ DPD 保活（自动解析网关 `<ISAKMP-SA>` / `<IPSEC-SA>` 提案，支持 AES-128/192/256），底层接入 gVisor 用户态 TCP/IP 协议栈（`netstack`），并将受保护网段直接挂载到本地 `SOCKS5 (127.0.0.1:2080)` 与 `HTTP (127.0.0.1:2081)` 代理。**零 root 权限、不创建 `utun` 虚拟网卡、不修改系统路由/DNS/代理**，可与 Karing 等工具并行无冲突。
-- 网关把 TCP/UDP 资源端口授权成整段 `1-65535` 时，在本机开一个统一的 SOCKS5（`127.0.0.1:2080`）和一个 HTTP 代理（`127.0.0.1:2081`），按地址和端口范围转发，不修改系统网关、路由、DNS 或系统代理。
-- 控制面直连 VPN 网关，不继承本机 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 环境变量，避免走本地代理导致 TLS 握手超时。
-- macOS 菜单栏仅显示盾牌图标并展示本地代理地址，窗口关闭按钮隐藏到托盘，点 Dock 图标恢复，发布与自更新指向 `okert/v5vpn-rea-client`。
+- **macOS 纯 Go 用户态 IPsec（NC 资源）数据面（v0.7.2）**：当网关只下发 IPsec 全路由（`<NC_RESOURCE>`）而没有 TCP/UDP 应用资源时，客户端直接以纯 Go 实现 IKEv1 主模式 + 快速模式 + NAT-T（UDP 封装 ESP）+ DPD 保活（自动解析网关 `<ISAKMP-SA>` / `<IPSEC-SA>` 提案，支持 AES-128/192/256），底层接入 gVisor 用户态 TCP/IP 协议栈（`netstack`），并将受保护网段直接挂载到本地 `SOCKS5 (127.0.0.1:2080)` 与 `HTTP (127.0.0.1:2081)` 代理。**零 root 权限、不创建 `utun` 虚拟网卡、不修改系统路由/DNS/代理**，可与 Karing 等工具并行无冲突。
+- **界面可配置的本地 TCP 端口转发（v0.7.5）**：登录后主界面提供「🔀 端口转发」入口，支持弹窗添加、启用/停用、删除多条本地 TCP 端口转发规则（例如将本机 `127.0.0.1:16379` 转发到内网 Redis `10.0.0.10:6379`），配置自动持久化到用户数据目录的 `port-forwards.json`。专门解决 Redisson / Lettuce 等 Netty NIO 客户端不走 JVM `-DsocksProxyHost` 代理的问题。
+- **统一本地代理 + 非 VPN 目标直连回退（v0.7.3 – v0.7.4）**：在本机提供统一的 `SOCKS5 (127.0.0.1:2080)` 和 `HTTP (127.0.0.1:2081)` 代理，按已授权资源与 NC 网段自动分流——命中内网资源走 VPN 隧道，其余地址（含 `localhost` 与公网）直连回退并内置防回环保护；普通 HTTP 请求（如带 Body 的 POST / Nacos 配置拉取）采用 `http.Transport.RoundTrip` 转发，稳定不崩溃。
+- **控制面直连网关**：不继承本机 `HTTP_PROXY` / `HTTPS_PROXY` / `ALL_PROXY` 环境变量，避免走本机代理工具导致网关 TLS 握手超时。
+- **macOS 桌面体验适配**：菜单栏仅显示盾牌图标并展示本地代理地址，窗口关闭按钮隐藏到托盘，点 Dock 图标恢复，发布与自更新指向 `okert/v5vpn-rea-client`。
 
 ---
 
@@ -66,7 +67,7 @@
 | 协议交互流程 | 版本探针 → 认证 → 资源拉取 → 隧道透传 → 心跳 → 登出 | [`docs/protocol.md`](docs/protocol.md) |
 | 网关驱动的认证状态机 | `RESULT` 结果码按位分发因子，客户端不写死流程 | [`docs/auth-flow.md`](docs/auth-flow.md) |
 | 网页类资源（端口区间） | 本地 CONNECT 代理 + 系统 PAC | [`docs/web-proxy.md`](docs/web-proxy.md) |
-| IPsec（NC 资源） | WSL2 + strongSwan 数据面编排 | [`docs/ipsec.md`](docs/ipsec.md) |
+| IPsec（NC 资源） | macOS 纯 Go 用户态（IKEv1/ESP + gVisor netstack）；Windows/Linux strongSwan | [`docs/ipsec.md`](docs/ipsec.md) |
 
 ---
 
@@ -90,8 +91,9 @@
 | 口令过期强制改密 | `0x100` | ✅ | 弹出改密模态，改密后自动续连 |
 | 口令 + 动态令牌（OTP） | `0x4` | ✅ | 弹出令牌模态（码由用户令牌生成，无发送步骤），错码原地重试 |
 | 全链：验证码 + 证书 + 短信 + 令牌 | `0x80`→`0x2`→`0x8`→`0x4` | ✅ | 四个模态在同一挑战会话上连续替换 |
+| IPsec（NC 全路由资源） | — | ✅ | macOS 纯 Go 用户态数据面自动挂载到本地代理与端口转发（零 root/无虚拟网卡） |
 | USB Key 智能卡硬件认证 | — | ❌ | 开发中 |
-| 匿名登录 / 国密(SM2/SM3/SM4) / IPsec | — | ❌ | 不在实现范围 |
+| 匿名登录 / 国密(SM2/SM3/SM4) | — | ❌ | 不在实现范围 |
 
 > 登录框固定为「网关 + 账号 + 口令」表单与两个平级入口按钮（口令登录 / 证书登录），高度恒定；
 > 所有网关挑战以模态窗口弹出，多跳链表现为模态的连续替换。因子链由网关
@@ -114,9 +116,9 @@
 | 已在其中完成端到端验证的原厂客户端 | 5.3.3.x 系列 |
 | 网关协议版本 | v2.0 (`/vpn/version.xml` 返回 `major=2 minor=0`) |
 
-本项目仅实现「SSL VPN 门户 + HTTP CONNECT 隧道透传」这条路径，
-不实现原客户端的内核态虚拟网卡（SecTap.sys / ndislwf.sys）与 IPsec 功能，
-因此**不能替代**原厂客户端用于全网状路由场景。
+本项目不安装内核态虚拟网卡（`SecTap.sys` / `ndislwf.sys` / macOS `utun`），不修改系统路由表、DNS 或系统代理：
+- **SSL TCP/UDP 资源**：通过门户 + HTTP CONNECT 隧道挂载到本地代理；
+- **IPsec（NC 全路由资源）**：macOS 下通过纯 Go 用户态 IKEv1/ESP + gVisor `netstack` 挂载到本地 `SOCKS5 (2080)` / `HTTP (2081)` 代理及自定义本地 TCP 端口转发，其他未走代理的系统流量完全不受影响。
 其他 5.x 版本未经验证，可能因协议字段变化而不可用。
 
 端到端连通性已在两套生产网关上验证完成（具体网关地址、账号、密码等
@@ -140,6 +142,23 @@ go build -o v5vpn-rea.exe ./internal/cmd
 ```
 http://127.0.0.1:45678
 ```
+
+#### 本地端口转发与单进程代理（无需修改系统代理）：
+
+如果只需要让某个开发进程（如 IDE 中的 Spring Boot 项目）访问内网，不想开启系统代理或全局分流：
+
+1. **JVM / HTTP / gRPC（如 MySQL、Nacos、HTTP 接口）**：给该进程单独加上代理参数即可（命中内网网段自动走 VPN，其他地址直连）：
+   ```bash
+   # JVM VM Options
+   -DsocksProxyHost=127.0.0.1 -DsocksProxyPort=2080 -DsocksProxyVersion=5
+   -Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=2081
+   -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=2081
+   -Dhttp.nonProxyHosts=localhost|127.0.0.1
+
+   # 环境变量（Nacos 2.x gRPC 走 HTTP CONNECT 代理）
+   GRPC_PROXY_EXP=127.0.0.1:2081
+   ```
+2. **Netty / NIO 客户端（如 Redisson、Lettuce 连接内网 Redis）**：这类底层库会绕过 `-DsocksProxyHost`。在 `v5vpn-rea` 登录后点击顶部「**🔀 端口转发**」按钮，添加一条本地转发规则（例如 `127.0.0.1:16379 -> 10.0.0.10:6379`），然后在应用里连 `127.0.0.1:16379` 即可。规则会自动保存到 `port-forwards.json`，下次启动自动恢复监听。
 
 #### 网页类资源（端口区间，如堡垒机）：
 
@@ -222,8 +241,9 @@ v5vpn-rea/
 │   │   └── ui/           # 嵌入式响应式前端界面 (HTML5 / CSS3 / ES6，v5vpn/ 与 atrust/ 两套)
 │   ├── config/           # 配置文件解析与本地凭证导入 (setting.xml)
 │   ├── crypto/           # DES-CBC / AES-128-CBC 编解码核心算法实现
+│   ├── ipsec/            # 纯 Go 用户态 IKEv1/ESP + gVisor netstack 及平台 IPsec 后端
 │   ├── protocol/         # V5VPN 网关 REST/HTTPS 协议客户端与心跳管理器
-│   ├── proxy/            # 本地 SOCKS5/HTTP 代理与 SSL HTTP CONNECT 隧道引擎
+│   ├── proxy/            # 本地 SOCKS5/HTTP 代理、自定义 TCP 端口转发与 SSL CONNECT 隧道引擎
 │   └── service/          # 供 MyGo 前端调用的强类型 IPC 业务服务
 ├── configs/              # 本地运行配置（含保存凭证，已移出版本控制）
 ├── assets/               # 图标源文件 icon.svg 与由它生成的各尺寸 PNG/ICO
@@ -301,11 +321,11 @@ mygo 内建了 ed25519 签名的自更新机制。`mygo.json` 的 `updates.publi
 
 ## 10. 用户数据位置
 
-| 平台 | setting.xml 实际存储位置 |
+| 平台 | `setting.xml` / `port-forwards.json` 实际存储位置 |
 |:---|:---|
-| Windows | `%APPDATA%\v5vpn-rea\setting.xml` |
-| Linux | `~/.config/v5vpn-rea/setting.xml`（或 `$XDG_CONFIG_HOME/v5vpn-rea/setting.xml`） |
-| macOS | `~/Library/Application Support/v5vpn-rea/setting.xml` |
+| Windows | `%APPDATA%\v5vpn-rea\` |
+| Linux | `~/.config/v5vpn-rea/`（或 `$XDG_CONFIG_HOME/v5vpn-rea/`） |
+| macOS | `~/Library/Application Support/v5vpn-rea/` |
 
 这些目录由 `mygo.App.Path(PathUserData)` 解析（`os.UserConfigDir()` 拼上
 应用名），未初始化时回退到 `DefaultUserDataDir()`。`mygo build` 从 `mygo.json` 的 `name` 取得应用名；`go build`
