@@ -370,6 +370,54 @@ func (pm *ProxyManager) acceptSOCKS(ln net.Listener) {
 	}
 }
 
+func (pm *ProxyManager) isSelfProxy(host string, port int) bool {
+	if port <= 0 {
+		return false
+	}
+	h := strings.TrimSpace(host)
+	isLoopback := strings.EqualFold(h, "localhost")
+	if !isLoopback {
+		if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+			isLoopback = true
+		}
+	}
+	if !isLoopback {
+		return false
+	}
+	pm.mu.Lock()
+	socksAddr, httpAddr := pm.SOCKSAddr, pm.HTTPAddr
+	pm.mu.Unlock()
+	for _, addr := range []string{socksAddr, httpAddr} {
+		if addr == "" {
+			continue
+		}
+		if _, pStr, err := net.SplitHostPort(addr); err == nil {
+			if p, err := strconv.Atoi(pStr); err == nil && p == port {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// dialTarget routes authorized VPN/NC destinations through the VPN tunnel and
+// falls back to a direct TCP connection for non-VPN destinations (such as
+// localhost or external APIs) so per-app proxy settings like JVM socksProxyHost
+// do not break non-VPN traffic.
+func (pm *ProxyManager) dialTarget(ctx context.Context, host string, port int) (net.Conn, error) {
+	if pm.isSelfProxy(host, port) {
+		return nil, fmt.Errorf("refusing proxy loop to self (%s:%d)", host, port)
+	}
+	ip, mapID, dialFn, ok := pm.lookupRoute(host, port)
+	if ok {
+		if dialFn != nil {
+			return dialFn(ctx, "tcp", net.JoinHostPort(ip, strconv.Itoa(port)))
+		}
+		return pm.dialTunnel(ip, port, mapID)
+	}
+	return (&net.Dialer{Timeout: 15 * time.Second}).DialContext(ctx, "tcp", net.JoinHostPort(host, strconv.Itoa(port)))
+}
+
 func (pm *ProxyManager) serveSOCKS(conn net.Conn) {
 	defer conn.Close()
 	buf := make([]byte, 512)
@@ -428,23 +476,11 @@ func (pm *ProxyManager) serveSOCKS(conn net.Conn) {
 	}
 	port := int(binary.BigEndian.Uint16(buf[:2]))
 
-	ip, mapID, dialFn, ok := pm.lookupRoute(host, port)
-	if !ok {
-		pm.Logger("WARN", "SOCKS rejected %s:%d (not in authorized resources)", host, port)
-		_, _ = conn.Write([]byte{5, 2, 0, 1, 0, 0, 0, 0, 0, 0})
-		return
-	}
-	var remote net.Conn
-	var err error
-	if dialFn != nil {
-		dctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		remote, err = dialFn(dctx, "tcp", net.JoinHostPort(ip, strconv.Itoa(port)))
-		cancel()
-	} else {
-		remote, err = pm.dialTunnel(ip, port, mapID)
-	}
+	dctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	remote, err := pm.dialTarget(dctx, host, port)
+	cancel()
 	if err != nil {
-		pm.Logger("ERROR", "SOCKS tunnel %s:%d failed: %v", ip, port, err)
+		pm.Logger("ERROR", "SOCKS dial %s:%d failed: %v", host, port, err)
 		_, _ = conn.Write([]byte{5, 5, 0, 1, 0, 0, 0, 0, 0, 0})
 		return
 	}
@@ -467,23 +503,12 @@ func (pm *ProxyManager) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	port, _ := strconv.Atoi(portStr)
-	ip, mapID, dialFn, ok := pm.lookupRoute(host, port)
-	if !ok {
-		pm.Logger("WARN", "HTTP proxy rejected %s:%d (not in authorized resources)", host, port)
-		http.Error(w, "destination is not an authorized VPN resource", http.StatusForbidden)
-		return
-	}
-	var remote net.Conn
-	if dialFn != nil {
-		dctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-		remote, err = dialFn(dctx, "tcp", net.JoinHostPort(ip, strconv.Itoa(port)))
-		cancel()
-	} else {
-		remote, err = pm.dialTunnel(ip, port, mapID)
-	}
+	dctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	remote, err := pm.dialTarget(dctx, host, port)
+	cancel()
 	if err != nil {
-		pm.Logger("ERROR", "HTTP tunnel %s:%d failed: %v", ip, port, err)
-		http.Error(w, "vpn tunnel failed", http.StatusBadGateway)
+		pm.Logger("ERROR", "HTTP proxy dial %s:%d failed: %v", host, port, err)
+		http.Error(w, "proxy dial failed", http.StatusBadGateway)
 		return
 	}
 	defer remote.Close()

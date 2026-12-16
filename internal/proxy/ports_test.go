@@ -92,3 +92,34 @@ func TestSetNCRoutesAndLookup(t *testing.T) {
 		t.Fatal("NC route should be cleared")
 	}
 }
+
+func TestDialTargetDirectFallbackAndLoopGuard(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	go func() {
+		c, err := ln.Accept()
+		if err == nil {
+			_ = c.Close()
+		}
+	}()
+
+	pm := NewProxyManager("127.0.0.1", 1, "sid", nil)
+	pm.SOCKSAddr = "127.0.0.1:2080"
+	pm.HTTPAddr = "127.0.0.1:2081"
+
+	// Non-VPN target falls back to direct TCP dial.
+	port := ln.Addr().(*net.TCPAddr).Port
+	conn, err := pm.dialTarget(context.Background(), "127.0.0.1", port)
+	if err != nil {
+		t.Fatalf("expected direct fallback to succeed: %v", err)
+	}
+	_ = conn.Close()
+
+	// Self-proxy port must be rejected to prevent loops.
+	if _, err := pm.dialTarget(context.Background(), "127.0.0.1", 2080); err == nil {
+		t.Fatal("expected self-proxy loop to be rejected")
+	}
+}

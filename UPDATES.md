@@ -10,6 +10,15 @@
 - 不用 `###` 小标题、表格、代码块、链接；
 - 详细内容留给 `CHANGELOG.md`，结尾可提示「详细说明见 GitHub Release 页面」。
 
+## 0.7.3
+
+本地 SOCKS5/HTTP 代理支持非 VPN 目标自动直连，适配单进程 JVM/IDE 代理配置。
+
+- 命中 VPN/NC 授权网段的流量走隧道，其余目标（如 127.0.0.1 或外网）自动直连
+- 内置自环防护，禁止代理回连自身监听端口
+- 适配 OpenIDEA / Spring Boot 的 -DsocksProxyHost 与 HTTP CONNECT 代理参数
+- 详细说明见 GitHub Release 页面
+
 ## 0.7.2
 
 新增 macOS 纯 Go 用户态 IPsec（NC 资源）数据面，不改系统路由即可通过本地代理访问 NC 内网。
