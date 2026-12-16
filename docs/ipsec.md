@@ -2,7 +2,7 @@
 
 本文系统阐明 V5VPN 网关下发 `<NC_RESOURCE>`（Network Connect 全网状三层隧道）时的业务目标、技术痛点、**Windows（WSL2）与 Linux（宿主 strongSwan，PR #20）数据面现状**，以及跨平台演进方案评估。
 
-> **当前能力摘要**：`internal/ipsec.NewPlatformBackend` 按平台选择后端——**Windows** 用 WSL2 + strongSwan（§3），**Linux** 用宿主原生编排 + `pkexec` helper（§3.5）；**macOS** 尚无 NC 数据面。未配置环境时 `ipsecState=unavailable`，不影响 TCP/UDP 应用资源。
+> **当前能力摘要**：`internal/ipsec.NewPlatformBackend` 按平台选择后端——**Windows** 用 WSL2 + strongSwan（§3），**Linux** 用宿主原生编排 + `pkexec` helper（§3.5），**macOS（本 fork v0.7.2 起）** 采用**纯 Go 用户态 IKEv1/ESP + gVisor netstack**（`internal/ipsec/ikev1.go`、`esp.go`、`userspace.go`），零特权、不建 `utun` 网卡、不改系统路由，直接通过本地 `SOCKS5 (127.0.0.1:2080)` / `HTTP (127.0.0.1:2081)` 代理访问 NC 内网网段。未配置环境时 `ipsecState=unavailable`，不影响 TCP/UDP 应用资源。
 
 ---
 ## 1. 这个是要干啥？（目标与背景）
