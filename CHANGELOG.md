@@ -1,5 +1,9 @@
 # 更新日志
 
+## 0.7.4
+
+- 修复本地 HTTP 代理（`127.0.0.1:2081`）转发普通 HTTP `POST`/`GET` 请求（如 Nacos 登录）时因 `Hijack` 后读取 `r.Body` 触发 `net/http` panic 导致客户端闪退的问题：非 `CONNECT` 请求改为 `http.Transport.RoundTrip` 转发。
+
 ## 0.7.3
 
 - 本地 `SOCKS5 (127.0.0.1:2080)` 与 `HTTP (127.0.0.1:2081)` 代理新增**非 VPN 目标自动直连回退**与自环防护：命中 VPN/NC 授权网段的流量走隧道，未命中的流量（如 `localhost`/`127.0.0.1` 或外网接口）自动直连，方便给 OpenIDEA / Spring Boot 等单进程配置 `-DsocksProxyHost=127.0.0.1 -DsocksProxyPort=2080` 而不阻断本地与外网访问。

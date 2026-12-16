@@ -503,41 +503,69 @@ func (pm *ProxyManager) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	port, _ := strconv.Atoi(portStr)
-	dctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
-	remote, err := pm.dialTarget(dctx, host, port)
-	cancel()
-	if err != nil {
-		pm.Logger("ERROR", "HTTP proxy dial %s:%d failed: %v", host, port, err)
-		http.Error(w, "proxy dial failed", http.StatusBadGateway)
-		return
-	}
-	defer remote.Close()
-
-	hj, ok := w.(http.Hijacker)
-	if !ok {
-		http.Error(w, "hijack unsupported", http.StatusInternalServerError)
-		return
-	}
-	client, rw, err := hj.Hijack()
-	if err != nil {
-		return
-	}
-	defer client.Close()
 
 	if r.Method == http.MethodConnect {
+		dctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		remote, err := pm.dialTarget(dctx, host, port)
+		cancel()
+		if err != nil {
+			pm.Logger("ERROR", "HTTP CONNECT %s:%d failed: %v", host, port, err)
+			http.Error(w, "proxy dial failed", http.StatusBadGateway)
+			return
+		}
+		defer remote.Close()
+
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+			return
+		}
+		client, _, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer client.Close()
 		_, _ = client.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
 		pipe(client, remote)
 		return
 	}
 
-	r.RequestURI = ""
-	r.URL.Scheme = ""
-	r.URL.Host = ""
-	r.Header.Del("Proxy-Connection")
-	if err := r.Write(remote); err != nil {
+	// Plain HTTP proxy request (GET/POST/...): forward via RoundTrip instead of
+	// Hijack so r.Body is never read after hijack (which panics in net/http).
+	outReq := r.Clone(r.Context())
+	outReq.RequestURI = ""
+	if outReq.URL.Scheme == "" {
+		outReq.URL.Scheme = "http"
+	}
+	if outReq.URL.Host == "" {
+		outReq.URL.Host = net.JoinHostPort(host, strconv.Itoa(port))
+	}
+	outReq.Header.Del("Proxy-Connection")
+
+	tr := &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return pm.dialTarget(ctx, host, port)
+		},
+		DisableKeepAlives: true,
+	}
+	defer tr.CloseIdleConnections()
+
+	resp, err := tr.RoundTrip(outReq)
+	if err != nil {
+		pm.Logger("ERROR", "HTTP proxy %s %s:%d failed: %v", r.Method, host, port, err)
+		http.Error(w, "proxy dial failed", http.StatusBadGateway)
 		return
 	}
-	pipe(rw, remote)
+	defer resp.Body.Close()
+
+	for k, vals := range resp.Header {
+		for _, v := range vals {
+			w.Header().Add(k, v)
+		}
+	}
+	w.WriteHeader(resp.StatusCode)
+	_, _ = io.Copy(w, resp.Body)
 }
 
 func splitHostPortDefault(hostHeader string, u *url.URL) (string, string, error) {

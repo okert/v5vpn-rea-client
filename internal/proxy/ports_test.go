@@ -2,7 +2,12 @@ package proxy
 
 import (
 	"context"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/hygkui/v5vpn-rea-client/internal/protocol"
@@ -121,5 +126,35 @@ func TestDialTargetDirectFallbackAndLoopGuard(t *testing.T) {
 	// Self-proxy port must be rejected to prevent loops.
 	if _, err := pm.dialTarget(context.Background(), "127.0.0.1", 2080); err == nil {
 		t.Fatal("expected self-proxy loop to be rejected")
+	}
+}
+
+func TestHTTPProxyPostBodyNoPanic(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("X-Echo", "ok")
+		_, _ = w.Write([]byte("got:" + string(body)))
+	}))
+	defer upstream.Close()
+
+	pm := NewProxyManager("127.0.0.1", 1, "sid", nil)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+	pm.HTTPAddr = ln.Addr().String()
+	go pm.serveHTTP(ln)
+
+	proxyURL, _ := url.Parse("http://" + pm.HTTPAddr)
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}}
+	resp, err := client.Post(upstream.URL+"/login", "application/x-www-form-urlencoded", strings.NewReader("username=nacos&password=nacos"))
+	if err != nil {
+		t.Fatalf("POST through HTTP proxy failed: %v", err)
+	}
+	defer resp.Body.Close()
+	got, _ := io.ReadAll(resp.Body)
+	if string(got) != "got:username=nacos&password=nacos" {
+		t.Fatalf("unexpected response: %q", string(got))
 	}
 }

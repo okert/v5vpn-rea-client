@@ -10,6 +10,14 @@
 - 不用 `###` 小标题、表格、代码块、链接；
 - 详细内容留给 `CHANGELOG.md`，结尾可提示「详细说明见 GitHub Release 页面」。
 
+## 0.7.4
+
+修复本地 HTTP 代理转发带请求体的 HTTP 请求（如 Nacos 登录）时客户端闪退的问题。
+
+- 非 CONNECT 的普通 HTTP 代理请求改用 RoundTrip 转发，消除 Hijack 后读取 Body 的 panic
+- 保留 CONNECT 隧道转发能力，兼容 gRPC / HTTPS 代理
+- 详细说明见 GitHub Release 页面
+
 ## 0.7.3
 
 本地 SOCKS5/HTTP 代理支持非 VPN 目标自动直连，适配单进程 JVM/IDE 代理配置。
